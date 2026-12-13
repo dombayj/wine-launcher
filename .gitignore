@@ -1,0 +1,14 @@
+.DS_Store
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+
+# Wine builds, bottles and Windows programs
+/Bottles/
+/wine/
+*.exe
+*.msi
+*.dll
+
+.claude/settings.local.json
