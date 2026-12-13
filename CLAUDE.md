@@ -7,18 +7,21 @@ Background, legal notes and open questions: `wine-launcher-notes.md`.
 
 ## Status
 
-No app code yet. Next step: run one small `.exe` with plain Wine from the
-Terminal, before building any UI.
+No app code yet. The Terminal test passed on 2026-12-13: The Binding of Isaac:
+Repentance+ is playable through Windows Steam on Wine 11.0. The fixes it needed
+are in `wine-launcher-notes.md`. Next step: the Swift app.
 
 ## Version 1 scope
 
 - Create, list and delete bottles
 - Choose a `.exe` and run it in a bottle
+- Install Windows Steam in a bottle and launch Steam games through it
 - Show Wine's log when something fails
 - Remember installed programs and launch them with a click
 
-Done when a simple Windows program installs, opens, and reopens from the app.
-Steam, per-bottle graphics options, winetricks and app recipes come later.
+Done when clicking The Binding of Isaac: Repentance in the app starts it through
+Windows Steam and it is playable. Steam is the only game store for now.
+Per-bottle graphics options, winetricks and app recipes come later.
 
 ## Planned approach
 
