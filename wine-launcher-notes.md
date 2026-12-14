@@ -105,11 +105,21 @@ Everything is in `~/wine-lab`, outside this repo.
 - Retina mode is on in `bottles/steam` for testing: `HKCU\Software\Wine\Mac Driver` `RetinaMode`=`y`, with `HKCU\Control Panel\Desktop` `LogPixels`=192 because windows otherwise shrink to half size.
 - Postponed: a separate Standard Mac account as a sandbox. Until then, Wine can reach the Mac's files.
 
-## Later: agents for the app code
+## Agents for the app code
 
-Postponed on 2026-12-14: for now, work in the main chat and run a code review before each merge. The earlier plan:
+Decided on 2026-12-14. This replaces the same day's decision to postpone agents.
+Their instructions are in `.claude/agents/`.
 
-- Manager: the main Claude Code chat. Splits up the work and makes the final check.
-- Coder: an agent in `.claude/agents/` that writes the code and tests.
-- Reviewer: an agent in `.claude/agents/` with no file-editing tools. Reports bugs and risks to the manager.
-- First job: create, list and delete bottles, with tests and no UI.
+- Manager (Opus 5.5): the main Claude Code chat. Splits up the work, checks results and commits.
+- Coder (Sonnet 5.5): writes the logic and its tests.
+- Reviewer (Opus 5.5): reports bugs and risks. Never changes project files.
+- Wine/Steam tester (Opus 5.5): tests setup and fixes in a temporary bottle. Never changes project files.
+- UI designer (Opus 5.5): designs the screens and writes their SwiftUI code.
+
+The reviewer and tester can use the Terminal, so the manager checks git after each of their runs.
+
+The manager asks the user before starting. After that the agents keep going while all
+is well. The manager stops and asks about anything vague or risky. If usage runs out,
+the agents stop until the user says to continue.
+
+First job: create, list and delete bottles, with tests and no UI.

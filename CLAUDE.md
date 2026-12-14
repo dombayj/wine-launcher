@@ -7,9 +7,10 @@ Background, legal notes and open questions: `wine-launcher-notes.md`.
 
 ## Status
 
-No app code yet. The Terminal test passed on 2026-12-13: The Binding of Isaac:
+The Swift package has the bottle logic (`OsmanCore`, tested); there is no app to open
+yet. The Terminal test passed on 2026-12-13: The Binding of Isaac:
 Repentance+ is playable through Windows Steam on Wine 11.0. The fixes it needed
-are in `wine-launcher-notes.md`. Next step: the Swift app.
+are in `wine-launcher-notes.md`. Next step: running Wine.
 
 ## Version 1 scope
 
@@ -40,6 +41,11 @@ bottle come later.
 - Build order: bottles with tests, running Wine, Steam setup and fixes, home screen.
 - A bottle is a Wine prefix: one folder per bottle, selected with `WINEPREFIX`.
 - Keep bottle and process logic separate from the UI so it can be tested alone.
+
+## Commands
+
+- Build: `swift build`
+- Test: `swift test` (Swift Testing; works with only the Command Line Tools)
 
 ## Development Mac (checked 2026-12-13)
 
