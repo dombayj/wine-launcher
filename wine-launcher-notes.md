@@ -123,3 +123,26 @@ is well. The manager stops and asks about anything vague or risky. If usage runs
 the agents stop until the user says to continue.
 
 First job: create, list and delete bottles, with tests and no UI.
+
+## Checkpoint (2026-12-14)
+
+- Bottle logic: done and reviewed.
+- Running Wine: written, and all 123 tests pass with a fake Wine. The last round of
+  fixes still needs its final review and a short check with real Wine; the Mac's disk
+  filled up before they could run.
+- Next: free up disk space (aim for 25 GB), do those two checks, then start Steam setup.
+
+Found with real Wine 11.0_1:
+
+- Wine recreates links to mounted disks (`d:`, `d::`) at every start, even after they are
+  removed. The app removes them repeatedly while Wine runs, so a program can see a disk
+  briefly. `z:` and the links to the Mac's folders do not come back.
+- Creating `dosdevices` and the private user folders before `wineboot` stops Wine from
+  ever making `z:` or the links to the Mac's folders.
+- Without `z:`, starting a program by a Mac path outside the bottle crashes Wine. Copy
+  Steam's installer into `drive_c` and start it by its `C:\` path.
+- During a Steam session, keep `keepDrivesSecure` running the whole time.
+- Crashed Wine processes can get stuck until the Mac is restarted.
+
+Decided: bottle names cannot contain `:`. Setting up a bottle that is in use is refused,
+and never stops what is running in it.
