@@ -1,4 +1,4 @@
-# Notes: a Mac app for running Windows programs, built on Wine
+# Notes: a Mac app for playing Windows Steam games, built on Wine
 
 Started 2026-12-13. Written from general knowledge; items under "Check first" have not been verified yet.
 
@@ -25,12 +25,11 @@ Wine calls it a "prefix" and finds it through the `WINEPREFIX` setting.
 ## Version 1: keep it small
 
 - [ ] Create, list and delete bottles
-- [ ] Choose a `.exe` and run it in a bottle
 - [ ] Show Wine's log when something fails
-- [ ] Remember installed programs and launch them with a click
+- [ ] Home screen of game stores; clicking Steam installs it with the fixes the first time, then opens it
 - [ ] Install Windows Steam in a bottle and launch Steam games through it
 
-Done when: clicking The Binding of Isaac: Repentance in our app starts it through Windows Steam and it is playable.
+Done when: clicking Steam in our app opens Windows Steam, and The Binding of Isaac: Repentance started from there is playable.
 
 ## Later
 
@@ -71,14 +70,28 @@ Done when: clicking The Binding of Isaac: Repentance in our app starts it throug
 
 ## Open questions
 
-- Retina mode: should it be on or off for games, and is it set per bottle or per game?
-- Which Mac and macOS version are we building for?
+- Can a new bottle reuse the Steam sign-in? Idea: sign in once in a starter bottle with Steam and the fixes but no games, then copy it (with Steam closed) for each new bottle. Not tested. Every copy holds a saved login, so bottles must never be shared.
 
 ## Decided
 
 - 2026-12-13: Personal use first. If it works for the chosen games, publish it as open source on GitHub.
 - 2026-12-13: Target Steam games. First: The Binding of Isaac: Repentance. Then online games without kernel-level anti-cheat, such as Pummel Party and RV There Yet?. Fear & Hunger is also on the list.
 - 2026-12-13: Run games through Windows Steam inside a bottle, as CrossOver does. Steam is the only game store for now.
+- 2026-12-14 (partly replaced below): The app is for Windows Steam games only. It opens on the games, not on bottles, and does not offer to run other programs.
+- 2026-12-14: The app groups games into bottles. Games share the main bottle unless one needs a setting that would affect the others; games with the same needs share a bottle. The app decides from a small built-in list. After version 1, the user can override it with "Move to its own bottle". Version 1 needs only the main bottle, but the code must support several.
+- 2026-12-14 (replaced below): Version 1 shows installed games only, read from Steam's own `appmanifest_*.acf` files, plus an "Open Steam" button. Games are installed in Steam's window. Installing from a pasted store link comes later, when a game first needs its own bottle, so the app can pick the bottle before the install.
+- 2026-12-14: Version 1 uses the tested Wine 11.0_1 copy from `~/wine-lab`, placed once in the app's own folder; if it is missing, the app says so. Downloading Wine from inside the app comes before publishing. The app stays on one exact Wine version and never updates it automatically.
+- 2026-12-14: The existing `~/wine-lab/bottles/steam` is moved into the app as the main bottle, after a fresh backup of the Isaac saves and the user's go-ahead. The app's own Steam setup is tested separately in a temporary bottle without games, which is then deleted.
+- 2026-12-14: Windows Steam is shown normally, as in CrossOver. The app makes the games work on macOS; it does not hide or replace Steam. Fixes must be stored in the bottle, so a game works the same when started from Steam's own window.
+- 2026-12-14: The home screen shows game stores (Steam; later perhaps Epic Games, Ubisoft and others), not games. The first click installs the store with all the Mac fixes, then opens it normally; the user downloads and starts games there. This replaces the two earlier decisions of the same day to open on the games and to list installed games.
+- 2026-12-14: Version 1 supports only Steam and shows no "coming soon" stores. Each store has its own main bottle and its own installer, fixes and way to open. Test Epic Games from the Terminal before adding it.
+- 2026-12-14: Unlike CrossOver, a bottle gets no access to the Mac's files: no `Z:`, no other disks, no links to the user's folders. `Z:` may be needed briefly during setup. The app checks this every time it opens a store. Folders the user chooses, such as a games folder on an external disk, come after version 1. This is not a sandbox and the app must not claim it is.
+- 2026-12-14: Every time the user opens Steam, the app first checks the black-window fix. If a Steam update replaced the helper, the app keeps Steam's new file as `steamwebhelper_real.exe`, puts a correctly padded helper back and shows "Repairing Steam…". Steam's updates are not blocked. If the fix no longer works, the app says so.
+- 2026-12-14: The app always saves Wine's log and keeps the last 10. When it detects a failure (Wine missing, setup failed, fix not applied, Steam closing within seconds) it shows a plain sentence with "Try again" and "Show log". "Show log" is always available, since black windows and freezes cannot be detected reliably. Error lines alone do not mean failure: the working Isaac run logged 18. Logs are never sent anywhere.
+- 2026-12-14: "Remove Steam" confirms with the real size and number of games, closes Steam and waits for it to finish, copies the saves (the Windows user folder and Steam's `userdata`) to a backup outside the bottle, then moves the bottle to the Trash. It must never delete files while Steam is running, so Steam Cloud cannot treat them as deleted saves.
+- 2026-12-14: Setup works as in CrossOver: the app creates the bottle and downloads Steam's installer from Valve, the user clicks through that installer, then the app applies the Mac fixes and opens Steam to sign in. The app must handle a cancelled installer or a changed install folder: if Steam is not in the expected place, say so, remove the unfinished bottle and offer "Try again".
+- 2026-12-14: Retina mode is always on in version 1 (`RetinaMode`=`y`, `LogPixels`=192), as tested with Isaac. It applies to a whole bottle. A switch per bottle, like CrossOver's High Resolution Mode, comes later, when a heavier game needs it.
+- 2026-12-14: The app is called Osman. Check that the name is free before publishing. It targets Apple Silicon with macOS 15 or later.
 
 ## Terminal test progress (2026-12-13)
 
@@ -92,9 +105,9 @@ Everything is in `~/wine-lab`, outside this repo.
 - Retina mode is on in `bottles/steam` for testing: `HKCU\Software\Wine\Mac Driver` `RetinaMode`=`y`, with `HKCU\Control Panel\Desktop` `LogPixels`=192 because windows otherwise shrink to half size.
 - Postponed: a separate Standard Mac account as a sandbox. Until then, Wine can reach the Mac's files.
 
-## Next: agents for the app code
+## Later: agents for the app code
 
-Not set up yet. Plan, before building bottles in Swift:
+Postponed on 2026-12-14: for now, work in the main chat and run a code review before each merge. The earlier plan:
 
 - Manager: the main Claude Code chat. Splits up the work and makes the final check.
 - Coder: an agent in `.claude/agents/` that writes the code and tests.

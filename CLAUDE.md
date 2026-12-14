@@ -1,7 +1,7 @@
-# Wine launcher for Mac (working title)
+# Osman: a Wine launcher for Mac
 
-A Mac app for running Windows programs, built on top of Wine, in the spirit of
-Whisky and CrossOver. Wine runs the programs; this project is the app around it.
+A Mac app for playing Windows Steam games, built on top of Wine, in the spirit of
+Whisky and CrossOver. Wine runs the games; this project is the app around it.
 
 Background, legal notes and open questions: `wine-launcher-notes.md`.
 
@@ -13,21 +13,31 @@ are in `wine-launcher-notes.md`. Next step: the Swift app.
 
 ## Version 1 scope
 
-- Create, list and delete bottles
-- Choose a `.exe` and run it in a bottle
-- Install Windows Steam in a bottle and launch Steam games through it
+- Create, list and delete bottles (version 1 itself needs only Steam's main bottle)
+- Home screen of game stores. Clicking Steam the first time installs Windows Steam
+  with all the Mac fixes, then opens it; after that it just opens it
 - Show Wine's log when something fails
-- Remember installed programs and launch them with a click
 
-Done when clicking The Binding of Isaac: Repentance in the app starts it through
-Windows Steam and it is playable. Steam is the only game store for now.
-Per-bottle graphics options, winetricks and app recipes come later.
+Done when clicking Steam in the app opens Windows Steam, and The Binding of Isaac:
+Repentance started from there is playable. Steam is the only game store for now.
+Each store gets its own main bottle and its own separate piece of code, so more
+stores can be added later.
+The app opens on the stores, not on bottles. Games are downloaded and started
+inside the store's own window. Running other programs is out of scope.
+Show Windows Steam normally; do not hide or replace it. Keep fixes in the bottle, so
+games also work when started from Steam's own window.
+Per-bottle graphics options, winetricks, app recipes and moving a game to its own
+bottle come later.
 
 ## Planned approach
 
 - Swift and SwiftUI, as a Swift package. Only Apple's Command Line Tools are
   installed, so use `swift build`, not `xcodebuild`, unless Xcode is added.
 - Start Wine as a separate process. Do not link to it.
+- App data goes in `~/Library/Application Support/Osman/`: bottles, Wine, logs and
+  save backups.
+- Target Apple Silicon with macOS 15 or later.
+- Build order: bottles with tests, running Wine, Steam setup and fixes, home screen.
 - A bottle is a Wine prefix: one folder per bottle, selected with `WINEPREFIX`.
 - Keep bottle and process logic separate from the UI so it can be tested alone.
 
