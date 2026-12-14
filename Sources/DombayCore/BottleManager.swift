@@ -8,12 +8,12 @@ public struct BottleManager: Sendable {
     /// Moves a folder to the Trash. Injectable so tests never touch the real Trash.
     public typealias TrashAction = @Sendable (URL) throws -> Void
 
-    /// `~/Library/Application Support/Osman/Bottles`. Production only; tests must
+    /// `~/Library/Application Support/Dombay/Bottles`. Production only; tests must
     /// pass a temporary folder instead.
     public static var productionBottlesFolder: URL {
         FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Osman", isDirectory: true)
+            .appendingPathComponent("Dombay", isDirectory: true)
             .appendingPathComponent("Bottles", isDirectory: true)
     }
 

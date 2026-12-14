@@ -1,5 +1,5 @@
 import Foundation
-@testable import OsmanCore
+@testable import DombayCore
 
 /// A temporary folder with a fake Wine, logs folder, bottles and an "outside"
 /// area whose contents must always survive. Removed afterwards.
@@ -12,7 +12,7 @@ final class WineSandbox: @unchecked Sendable {
     let fm = FileManager.default
 
     init() throws {
-        root = fm.temporaryDirectory.appendingPathComponent("osman-wine-test-\(UUID().uuidString)", isDirectory: true)
+        root = fm.temporaryDirectory.appendingPathComponent("dombay-wine-test-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: outside, withIntermediateDirectories: true)
     }
 

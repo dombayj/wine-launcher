@@ -2,13 +2,13 @@
 import PackageDescription
 
 let package = Package(
-    name: "Osman",
+    name: "Dombay",
     platforms: [.macOS(.v15)],
     products: [
-        .library(name: "OsmanCore", targets: ["OsmanCore"]),
+        .library(name: "DombayCore", targets: ["DombayCore"]),
     ],
     targets: [
-        .target(name: "OsmanCore"),
-        .testTarget(name: "OsmanCoreTests", dependencies: ["OsmanCore"]),
+        .target(name: "DombayCore"),
+        .testTarget(name: "DombayCoreTests", dependencies: ["DombayCore"]),
     ]
 )

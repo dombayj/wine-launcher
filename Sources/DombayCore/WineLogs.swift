@@ -184,7 +184,7 @@ struct WineLogs: Sendable {
 
     // MARK: - Size limit
 
-    static let marker = "\n[Osman: the middle of this log was removed because it got too big]\n"
+    static let marker = "\n[Dombay: the middle of this log was removed because it got too big]\n"
 
     /// Cuts every log in the folder that is over the limit. Returns true if any
     /// log is still held open (so checking should go on).

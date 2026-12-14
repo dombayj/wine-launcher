@@ -1,4 +1,4 @@
-# Osman: a Wine launcher for Mac
+# Dombay: a Wine launcher for Mac
 
 A Mac app for playing Windows Steam games, built on top of Wine, in the spirit of
 Whisky and CrossOver. Wine runs the games; this project is the app around it.
@@ -7,7 +7,7 @@ Background, legal notes and open questions: `wine-launcher-notes.md`.
 
 ## Status
 
-The Swift package `OsmanCore` has the bottle logic and the code that runs Wine, with
+The Swift package `DombayCore` has the bottle logic and the code that runs Wine, with
 tests; there is no app to open yet. The Terminal test passed on 2026-12-13: The Binding of Isaac:
 Repentance+ is playable through Windows Steam on Wine 11.0. The fixes it needed
 are in `wine-launcher-notes.md`. Next step: see "Checkpoint" in
@@ -36,7 +36,7 @@ bottle come later.
 - Swift and SwiftUI, as a Swift package. Only Apple's Command Line Tools are
   installed, so use `swift build`, not `xcodebuild`, unless Xcode is added.
 - Start Wine as a separate process. Do not link to it.
-- App data goes in `~/Library/Application Support/Osman/`: bottles, Wine, logs and
+- App data goes in `~/Library/Application Support/Dombay/`: bottles, Wine, logs and
   save backups.
 - Target Apple Silicon with macOS 15 or later.
 - Build order: bottles with tests, running Wine, Steam setup and fixes, home screen.

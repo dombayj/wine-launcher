@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import OsmanCore
+@testable import DombayCore
 
 @Suite struct BottleSecurityTests {
     /// A bottle like Wine makes it, with Mac-style links to an outside folder.

@@ -59,11 +59,11 @@ public enum WineStopResult: Equatable, Sendable {
 /// passed to `onDriveLinkProblem` at once, even if the run is cancelled (then
 /// only the callback hears of it, since `CancellationError` is thrown).
 public struct WineRunner: Sendable {
-    /// `~/Library/Application Support/Osman/Logs`. Production only.
+    /// `~/Library/Application Support/Dombay/Logs`. Production only.
     public static var productionLogsFolder: URL {
         FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Osman/Logs", isDirectory: true)
+            .appendingPathComponent("Dombay/Logs", isDirectory: true)
     }
 
     public let install: WineInstall

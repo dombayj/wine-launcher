@@ -91,7 +91,7 @@ Done when: clicking Steam in our app opens Windows Steam, and The Binding of Isa
 - 2026-12-14: "Remove Steam" confirms with the real size and number of games, closes Steam and waits for it to finish, copies the saves (the Windows user folder and Steam's `userdata`) to a backup outside the bottle, then moves the bottle to the Trash. It must never delete files while Steam is running, so Steam Cloud cannot treat them as deleted saves.
 - 2026-12-14: Setup works as in CrossOver: the app creates the bottle and downloads Steam's installer from Valve, the user clicks through that installer, then the app applies the Mac fixes and opens Steam to sign in. The app must handle a cancelled installer or a changed install folder: if Steam is not in the expected place, say so, remove the unfinished bottle and offer "Try again".
 - 2026-12-14: Retina mode is always on in version 1 (`RetinaMode`=`y`, `LogPixels`=192), as tested with Isaac. It applies to a whole bottle. A switch per bottle, like CrossOver's High Resolution Mode, comes later, when a heavier game needs it.
-- 2026-12-14: The app is called Osman. Check that the name is free before publishing. It targets Apple Silicon with macOS 15 or later.
+- 2026-12-14: The app is called Dombay (first named Osman, renamed the same day). Check that the name is free before publishing. It targets Apple Silicon with macOS 15 or later.
 
 ## Terminal test progress (2026-12-13)
 
@@ -144,7 +144,7 @@ Found with real Wine 11.0_1:
 - Crashed Wine processes can get stuck until the Mac is restarted.
 - Wine's menu builder writes menu entries and icons to `~/.local/share`, outside the bottle.
   It is switched off in the environment and in each bottle's registry. Files from earlier
-  runs are still there; ask Osman before removing them.
+  runs are still there; ask the user before removing them.
 - Cancelling or timing out a run also ends the program it started. Start Steam without a
   timeout, and never cancel that run.
 - `prepare` took 14 to 24 seconds. Its log always shows some errors (menu builder 126,
@@ -155,9 +155,16 @@ Decided: bottle names cannot contain `:`. Setting up a bottle that is in use is 
 and never stops what is running in it.
 Logs are limited to 50 MB each, keeping the start and the newest part.
 
+Decided by the user (2026-12-14): quitting the app closes things from the inside out: first
+Steam, then the bottle's remaining Wine programs, then Dombay. CrossOver's guide does not say
+what quitting CrossOver does to running programs; it has "Quit All Applications" per bottle,
+which becomes "Force Quit" if that fails.
+
 Still open:
 
-- What happens when the user quits Osman while Steam runs. Nothing then removes links to
-  Mac disks or limits the log.
+- Whether `steam.exe -shutdown` closes Steam cleanly under Wine. Valve documents the
+  option; no source was found that tests it with Wine.
+- If Dombay crashes or is force-quit while Steam runs, nothing removes links to Mac disks or
+  limits the log until Dombay is opened again and takes over.
 - Deleting a bottle does not check whether it is in use. Stop its programs first.
 - Not tested with real Wine: `prepare` failing or being cancelled halfway, and a full disk.

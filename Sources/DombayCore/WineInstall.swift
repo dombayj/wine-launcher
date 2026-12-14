@@ -6,12 +6,12 @@ public struct WineInstall: Sendable, Equatable {
 
     public init(appURL: URL) { self.appURL = appURL }
 
-    /// `~/Library/Application Support/Osman/Wine/Wine Stable.app`. Production only;
+    /// `~/Library/Application Support/Dombay/Wine/Wine Stable.app`. Production only;
     /// tests must pass a temporary folder instead.
     public static var production: WineInstall {
         WineInstall(appURL: FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Osman/Wine/Wine Stable.app", isDirectory: true))
+            .appendingPathComponent("Dombay/Wine/Wine Stable.app", isDirectory: true))
     }
 
     private var bin: URL {

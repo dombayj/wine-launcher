@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import OsmanCore
+@testable import DombayCore
 
 private final class Counter: @unchecked Sendable {
     private let lock = NSLock()

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import OsmanCore
+@testable import DombayCore
 
 private func pid(_ box: WineSandbox, _ file: URL) -> pid_t {
     pid_t(box.text(file).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0

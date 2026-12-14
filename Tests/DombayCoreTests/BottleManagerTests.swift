@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import OsmanCore
+@testable import DombayCore
 
 /// A temporary sandbox folder, removed afterwards. Holds the bottles folder
 /// and an "outside" folder for link tests.
@@ -12,7 +12,7 @@ private final class Sandbox: @unchecked Sendable {
 
     init() throws {
         root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("osman-test-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("dombay-test-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
     }
 
@@ -113,7 +113,7 @@ private final class TrashRecorder: @unchecked Sendable {
     }
 
     @Test func productionFolderIsInApplicationSupport() {
-        #expect(BottleManager.productionBottlesFolder.path.hasSuffix("/Library/Application Support/Osman/Bottles"))
+        #expect(BottleManager.productionBottlesFolder.path.hasSuffix("/Library/Application Support/Dombay/Bottles"))
     }
 }
 
@@ -414,7 +414,7 @@ private final class TrashRecorder: @unchecked Sendable {
     @Test func worksWhenBottlesFolderUnderPrivateTmpIsCreatedAfterTheManager() throws {
         // /tmp is a link to /private/tmp; path cleanup differs for folders that
         // do not exist yet.
-        let base = URL(fileURLWithPath: "/private/tmp/osman-test-\(UUID().uuidString)", isDirectory: true)
+        let base = URL(fileURLWithPath: "/private/tmp/dombay-test-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: base) }
         let fakeTrash = base.appendingPathComponent("FakeTrash", isDirectory: true)
         let manager = BottleManager(bottlesFolder: base.appendingPathComponent("Bottles", isDirectory: true)) { url in

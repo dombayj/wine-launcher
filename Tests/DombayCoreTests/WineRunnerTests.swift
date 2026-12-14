@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import OsmanCore
+@testable import DombayCore
 
 @Suite struct WineRunnerTests {
     @Test func environmentIsCleanedAndPrefixForced() async throws {

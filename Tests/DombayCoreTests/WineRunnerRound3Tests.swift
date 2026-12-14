@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import OsmanCore
+@testable import DombayCore
 
 private func touch(_ url: URL) { _ = FileManager.default.createFile(atPath: url.path, contents: Data()) }
 

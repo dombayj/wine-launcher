@@ -1,4 +1,4 @@
-# Osman
+# Dombay
 
 A Mac app for playing Windows Steam games, using Wine to run them.
 
