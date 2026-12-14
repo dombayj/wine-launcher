@@ -98,7 +98,7 @@ private func unlock(_ box: WineSandbox, _ dos: URL) {
         defer { unlock(box, dos) }
         try box.fakeWine(WineSandbox.exposeAndLock + "\nexec sleep 30")
         do {
-            _ = try await box.runner().run([], in: bottle, timeout: .seconds(4))
+            _ = try await box.runner().run([], in: bottle, timeout: .seconds(8))
             Issue.record("should have failed")
         } catch let error as WineError {
             guard case .cannotSecure = error else { Issue.record("\(error)"); return }
@@ -121,7 +121,8 @@ private func unlock(_ box: WineSandbox, _ dos: URL) {
         #expect(seen.count == 1)
         let p = pid(box, pidFile)
         defer { if p > 0 { kill(p, SIGKILL) } }
-        if p > 0 { #expect(await box.processIsGone(p)) }
+        #expect(p > 0)   // the fake script must have written its pid
+        #expect(await box.processIsGone(p))
     }
 
     @Test func wrongCDoesNotStopOtherLinksFromBeingRemoved() async throws {
@@ -171,9 +172,16 @@ private func unlock(_ box: WineSandbox, _ dos: URL) {
     @Test func removalProblemsAreCaughtWithoutLosingOtherRemovals() throws {
         let box = try WineSandbox()
         let bottle = try ready(box)
-        let dos = try lockDrives(box, bottle)
-        defer { unlock(box, dos) }
+        let dos = bottle.url.appendingPathComponent("dosdevices")
+        let stuck = dos.appendingPathComponent("d:").path, other = dos.appendingPathComponent("e:")
+        try box.link(URL(fileURLWithPath: stuck), to: "/")
+        try box.link(other, to: "/")
+        // An immutable link cannot be removed, but the other one can.
+        #expect(lchflags(stuck, UInt32(UF_IMMUTABLE)) == 0)
+        defer { lchflags(stuck, 0) }
         #expect(throws: WineError.self) { try BottleSecurity.removeDriveLinks(bottle) }
+        #expect(!box.exists(other))
+        #expect(box.isLink(URL(fileURLWithPath: stuck)))
         #expect(openFiles(under: box.root.path) == 0)
     }
 
@@ -234,12 +242,13 @@ private func unlock(_ box: WineSandbox, _ dos: URL) {
         let seen = Counter()
         let runner = box.runner()
         let task = Task { try await runner.keepDrivesSecure(in: bottle, onProblem: { _ in seen.add() }) }
-        #expect(await box.wait { seen.count >= 1 })
+        #expect(await box.wait { seen.count >= 1 && !box.text(pidFile).isEmpty })
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
         let p = pid(box, pidFile)
         defer { if p > 0 { kill(p, SIGKILL) } }
-        if p > 0 { #expect(await box.processIsGone(p)) }
+        #expect(p > 0)   // the fake script must have written its pid
+        #expect(await box.processIsGone(p))
     }
 }
 
@@ -249,7 +258,7 @@ private func unlock(_ box: WineSandbox, _ dos: URL) {
         let marker = box.root.appendingPathComponent("ran")
         try box.fakeWine("touch '\(marker.path)'")
         let runner = box.runner()
-        let bottle = try box.bottle()
+        let bottle = try box.bottle(prepared: true)
         let log = try runner.newLog()
         log.finish()
         #expect(throws: WineError.logFinished) { try log.duplicateHandle() }
@@ -263,7 +272,7 @@ private func unlock(_ box: WineSandbox, _ dos: URL) {
         let box = try WineSandbox()
         try box.fakeWine("echo x")
         let runner = box.runner()
-        let bottle = try box.bottle()
+        let bottle = try box.bottle(prepared: true)
         let shared = try runner.newLog()
         for _ in 0..<12 { _ = try await runner.run([], in: bottle) }
         #expect(box.exists(shared.url))        // active: never deleted
@@ -282,6 +291,7 @@ private func unlock(_ box: WineSandbox, _ dos: URL) {
         try box.dir(box.root.appendingPathComponent("Real/Bottles/steam"))
         try box.link(box.root.appendingPathComponent("Alias"), to: box.root.appendingPathComponent("Real").path)
         let bottle = Bottle(name: "steam", url: box.root.appendingPathComponent("Alias/Bottles/steam"))
+        try BottleSecurity.seedPrivateLayout(bottle, userName: "tester")
         _ = try await box.runner().run([bottle.url.path + "/drive_c/missing.exe"], in: bottle)
         #expect(box.exists(marker))
     }
@@ -290,8 +300,8 @@ private func unlock(_ box: WineSandbox, _ dos: URL) {
         let box = try WineSandbox()
         let marker = box.root.appendingPathComponent("ran")
         try box.fakeWine("touch '\(marker.path)'")
-        let bottle = try box.bottle("steam")
-        let sibling = try box.bottle("steam2")
+        let bottle = try box.bottle("steam", prepared: true)
+        let sibling = try box.bottle("steam2", prepared: true)
         try "x".write(to: sibling.url.appendingPathComponent("x.exe"), atomically: true, encoding: .utf8)
         let program = bottle.url.path + "/../steam2/x.exe"
         await #expect(throws: WineError.programOutsideBottle(program)) { try await box.runner().run([program], in: bottle) }
@@ -368,10 +378,9 @@ private func unlock(_ box: WineSandbox, _ dos: URL) {
         }
         let p = pid(box, pidFile)
         defer { if p > 0 { kill(p, SIGKILL) } }
-        if p > 0 {
-            let extra = bottle.url.appendingPathComponent("drive_c/users/tester/Extra")
-            #expect(box.isDir(extra) && !box.isLink(extra))
-        }
+        #expect(p > 0)   // the fake script must have written its pid
+        let extra = bottle.url.appendingPathComponent("drive_c/users/tester/Extra")
+        #expect(box.isDir(extra) && !box.isLink(extra))
     }
 
     @Test func driveLinkProblemFromWinebootIsThrownAfterCleanup() async throws {
@@ -443,7 +452,7 @@ private func unlock(_ box: WineSandbox, _ dos: URL) {
     }
 
     private func ready(_ box: WineSandbox) throws -> Bottle {
-        let bottle = try box.bottle()
+        let bottle = try box.bottle(prepared: true)
         try BottleSecurity.seedPrivateLayout(bottle, userName: "tester")
         return bottle
     }

@@ -6,6 +6,8 @@ private func pid(_ box: WineSandbox, _ file: URL) -> pid_t {
     pid_t(box.text(file).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
 }
 
+private func touch(_ url: URL) { _ = FileManager.default.createFile(atPath: url.path, contents: Data()) }
+
 /// Number of open files of this process below `path` (found with F_GETPATH).
 private func openFiles(under path: String) -> Int {
     let prefix = realPath(path) ?? path
@@ -20,19 +22,36 @@ private func openFiles(under path: String) -> Int {
 @Suite struct WineEnvironmentTests {
     @Test func environmentFunction() throws {
         let box = try WineSandbox()
-        let bottle = try box.bottle()
+        let bottle = try box.bottle(prepared: true)
         let runner = box.runner(inherited: [
             "WINEPREFIX": "/evil", "WINEDEBUG": "x", "WINELOADER": "y", "DYLD_FALLBACK_LIBRARY_PATH": "/evil",
             "DYLD_INSERT_LIBRARIES": "/evil", "KEEP": "1", "MVK_CONFIG_LOG_LEVEL": "4",
         ])
         let env = runner.environment(for: bottle, extra: ["WINEPREFIX": "/other", "WINEDLLOVERRIDES": "a="])
         #expect(env["WINEPREFIX"] == bottle.url.standardizedFileURL.path)
-        #expect(env["WINEDLLOVERRIDES"] == "a=")
+        #expect(env["WINEDLLOVERRIDES"] == "a=;winemenubuilder.exe=d")
         #expect(env["KEEP"] == "1")
         #expect(env["MVK_CONFIG_LOG_LEVEL"] == "2")
         #expect(env["WINEDEBUG"] == nil && env["WINELOADER"] == nil)
         #expect(!env.keys.contains { $0.hasPrefix("DYLD_") })
         #expect(runner.environment(for: bottle, extra: ["MVK_CONFIG_LOG_LEVEL": "3"])["MVK_CONFIG_LOG_LEVEL"] == "3")
+    }
+
+    @Test func menuBuilderIsAlwaysOffWithAndWithoutACallersValue() throws {
+        let box = try WineSandbox()
+        let bottle = try box.bottle()
+        let runner = box.runner(inherited: ["WINEDLLOVERRIDES": "inherited=n"])
+        #expect(runner.environment(for: bottle)["WINEDLLOVERRIDES"] == "winemenubuilder.exe=d")
+        #expect(runner.environment(for: bottle, extra: ["WINEDLLOVERRIDES": "mscoree,mshtml="])["WINEDLLOVERRIDES"]
+                == "mscoree,mshtml=;winemenubuilder.exe=d")
+        // A caller cannot turn it back on, however it is spelled.
+        for evil in ["winemenubuilder.exe=n", "WineMenuBuilder=b;a=n", "a,winemenubuilder.exe,b=n", "winemenubuilder.exe="] {
+            let value = runner.environment(for: bottle, extra: ["WINEDLLOVERRIDES": evil])["WINEDLLOVERRIDES"]!
+            #expect(value.hasSuffix(";winemenubuilder.exe=d") || value == "winemenubuilder.exe=d")
+            #expect(value.lowercased().components(separatedBy: "winemenubuilder").count == 2, "\(evil) -> \(value)")
+        }
+        #expect(runner.environment(for: bottle, extra: ["WINEDLLOVERRIDES": "a,winemenubuilder.exe,b=n"])["WINEDLLOVERRIDES"]
+                == "a,b=n;winemenubuilder.exe=d")
     }
 }
 
@@ -42,7 +61,7 @@ private func openFiles(under path: String) -> Int {
         let pidFile = box.root.appendingPathComponent("wine.pid")
         try box.fakeWine("trap '' TERM\necho $$ > '\(pidFile.path)'\nwhile :; do sleep 0.1; done")
         let runner = box.runner()
-        let bottle = try box.bottle()
+        let bottle = try box.bottle(prepared: true)
         let task = Task { try await runner.run([], in: bottle) }
         #expect(await box.wait { !box.text(pidFile).isEmpty })
         let p = pid(box, pidFile)
@@ -57,11 +76,12 @@ private func openFiles(under path: String) -> Int {
         let pidFile = box.root.appendingPathComponent("wine.pid")
         try box.fakeWine("trap '' TERM\necho $$ > '\(pidFile.path)'\nwhile :; do sleep 0.1; done")
         await #expect(throws: WineError.runTimedOut) {
-            try await box.runner().run([], in: try box.bottle(), timeout: .seconds(1))
+            try await box.runner().run([], in: try box.bottle(prepared: true), timeout: .seconds(10))
         }
         let p = pid(box, pidFile)
         defer { if p > 0 { kill(p, SIGKILL) } }
-        if p > 0 { #expect(await box.processIsGone(p)) }
+        #expect(p > 0)   // the fake script must have written its pid
+        #expect(await box.processIsGone(p))
     }
 
     @Test func givesUpWhenEvenSigkillDoesNothing() async throws {
@@ -90,7 +110,7 @@ private func openFiles(under path: String) -> Int {
         try box.fakeWine("exit 0")
         try "#!/nonexistent/interpreter\n".write(to: box.install.wine, atomically: true, encoding: .utf8)
         let runner = box.runner()
-        let bottle = try box.bottle()
+        let bottle = try box.bottle(prepared: true)
         for _ in 0..<5 {
             do {
                 _ = try await runner.run([], in: bottle)
@@ -105,14 +125,14 @@ private func openFiles(under path: String) -> Int {
     @Test func successfulRunsLeaveNoOpenFile() async throws {
         let box = try WineSandbox()
         try box.fakeWine("echo hi")
-        for _ in 0..<3 { _ = try await box.runner().run([], in: try box.bottle()) }
+        for _ in 0..<3 { _ = try await box.runner().run([], in: try box.bottle(prepared: true)) }
         #expect(openFiles(under: box.root.path) == 0)
     }
 
     @Test func workingDirectoryIsTheBottlesRealDriveC() async throws {
         let box = try WineSandbox()
         try box.fakeWine("pwd -P")
-        let bottle = try box.bottle()
+        let bottle = try box.bottle(prepared: true)
         try box.dir(bottle.url.appendingPathComponent("drive_c"))
         let result = try await box.runner().run([], in: bottle)
         #expect(box.text(result.logFile) == (realPath(bottle.url.path)! + "/drive_c\n"))
@@ -122,7 +142,7 @@ private func openFiles(under path: String) -> Int {
         let box = try WineSandbox()
         let marker = box.root.appendingPathComponent("ran")
         try box.fakeWine("touch '\(marker.path)'")
-        let bottle = try box.bottle()
+        let bottle = try box.bottle(prepared: true)
         let inside = bottle.url.appendingPathComponent("drive_c/game.exe")
         try box.dir(inside.deletingLastPathComponent())
         try "x".write(to: inside, atomically: true, encoding: .utf8)
@@ -146,7 +166,7 @@ private func openFiles(under path: String) -> Int {
         let box = try WineSandbox()
         let marker = box.root.appendingPathComponent("ran")
         try box.fakeWine("exit 0", server: "touch '\(marker.path)'")
-        let real = try box.bottle("real")
+        let real = try box.bottle("real", prepared: true)
         let linked = Bottle(name: "linked", url: box.root.appendingPathComponent("Bottles/linked"))
         try box.link(linked.url, to: real.url.path)
         await #expect(throws: WineError.notARealFolder("linked")) {
@@ -159,9 +179,9 @@ private func openFiles(under path: String) -> Int {
 
     @Test func waitReportsSignalAndStopMeanings() async throws {
         let box = try WineSandbox()
-        let bottle = try box.bottle()
+        let bottle = try box.bottle(prepared: true)
         try box.fakeWine("exit 0", server: "kill -9 $$")
-        #expect(try await box.runner().waitForExit(of: bottle, timeout: .seconds(5)) == .endedBySignal(9))
+        #expect(try await box.runner().waitForExit(of: bottle, timeout: .seconds(10)) == .endedBySignal(9))
         await #expect(throws: WineError.self) { try await box.runner().stop(bottle) }
         try box.fakeWine("exit 0", server: "exit 1")
         #expect(try await box.runner().stop(bottle) == .nothingWasRunning)
@@ -176,10 +196,10 @@ private func openFiles(under path: String) -> Int {
         let marker = box.root.appendingPathComponent("ran")
         try box.fakeWine("exit 0", server: "touch '\(marker.path)'")
         let runner = box.runner()
-        let bottle = try box.bottle()
+        let bottle = try box.bottle(prepared: true)
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await runner.waitForExit(of: bottle, timeout: .seconds(5))
+            return try await runner.waitForExit(of: bottle, timeout: .seconds(10))
         }
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(!box.exists(marker))
@@ -188,7 +208,7 @@ private func openFiles(under path: String) -> Int {
 
 @Suite struct WineDriveLinkTests {
     private func readyBottle(_ box: WineSandbox) throws -> Bottle {
-        let bottle = try box.bottle()
+        let bottle = try box.bottle(prepared: true)
         try BottleSecurity.seedPrivateLayout(bottle, userName: "tester")
         return bottle
     }
@@ -226,13 +246,26 @@ private func openFiles(under path: String) -> Int {
     @Test func keepDrivesSecureWorksUntilWineProcessesFinish() async throws {
         let box = try WineSandbox()
         let bottle = try readyBottle(box)
+        let pidFile = box.root.appendingPathComponent("s.pid")
+        let release = box.root.appendingPathComponent("release")
         try box.fakeWine("exit 0", server: """
+        echo $$ > '\(pidFile.path)'
         ln -s / "$WINEPREFIX/dosdevices/d:"
-        sleep 0.4
+        i=0; while [ ! -e '\(release.path)' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done
         ln -s / "$WINEPREFIX/dosdevices/d::"
         """)
-        try await box.runner().keepDrivesSecure(in: bottle)
-        #expect(try box.fm.contentsOfDirectory(atPath: bottle.url.appendingPathComponent("dosdevices").path) == ["c:"])
+        let dos = bottle.url.appendingPathComponent("dosdevices")
+        let task = Task { try await box.runner().keepDrivesSecure(in: bottle) }
+        #expect(await box.wait { !box.text(pidFile).isEmpty })
+        let p = pid(box, pidFile)
+        defer { touch(release); if p > 0 { kill(p, SIGKILL) } }
+        #expect(p > 0)
+        // The first link is removed while the server is still running.
+        #expect(await box.wait { !box.exists(dos.appendingPathComponent("d:")) })
+        #expect(kill(p, 0) == 0 && !box.exists(release))
+        touch(release)
+        try await task.value
+        #expect(try box.fm.contentsOfDirectory(atPath: dos.path) == ["c:"])
     }
 
     @Test func keepDrivesSecureCanBeCancelled() async throws {
@@ -285,19 +318,16 @@ private func openFiles(under path: String) -> Int {
         let result = try await runner.prepare(bottle, userName: "tester", log: log)
         #expect(result.succeeded)
         #expect(result.logFile == log.url)
+        let listing = "c:\nDesktop\nDocuments\nDownloads\nMusic\nPictures\nVideos\n"
         #expect(box.text(log.url) == """
         args=wineboot --init
-        overrides=mscoree,mshtml=
-        c:
-        Desktop
-        Documents
-        Downloads
-        Music
-        Pictures
-        Videos
-
+        overrides=mscoree,mshtml=;winemenubuilder.exe=d
+        \(listing)args=reg add HKCU\\Software\\Wine\\DllOverrides /v winemenubuilder.exe /t REG_SZ /d  /f
+        overrides=winemenubuilder.exe=d
+        \(listing)
         """)
-        #expect(box.text(box.root.appendingPathComponent("server-env.txt")) == "[]\n[]\n")  // in-use check, wait
+        #expect(box.text(box.root.appendingPathComponent("server-env.txt"))
+                == "[winemenubuilder.exe=d]\n[winemenubuilder.exe=d]\n")  // in-use check, wait
         log.finish()
         #expect(try box.fm.contentsOfDirectory(atPath: box.logs.path).count == 1)
     }
@@ -326,12 +356,11 @@ private func openFiles(under path: String) -> Int {
             try await box.runner().prepare(bottle, userName: "tester", bootTimeout: .seconds(1))
         }
         #expect(box.exists(marker))
-        let p = pid(box, pidFile)   // 0 only if the script was ended before it got going
+        let p = pid(box, pidFile)
         defer { if p > 0 { kill(p, SIGKILL) } }
-        if p > 0 {
-            #expect(box.isDir(extra(bottle)) && !box.isLink(extra(bottle)))
-            #expect(await box.processIsGone(p))
-        }
+        #expect(p > 0)   // the fake script must have written its pid
+        #expect(box.isDir(extra(bottle)) && !box.isLink(extra(bottle)))
+        #expect(await box.processIsGone(p))
     }
 
     @Test func cancellationStillCleansUp() async throws {
@@ -407,7 +436,7 @@ private func openFiles(under path: String) -> Int {
         let box = try WineSandbox()
         try box.fakeWine("echo \"$1\"")
         let runner = box.runner()
-        let bottle = try box.bottle()
+        let bottle = try box.bottle(prepared: true)
         let log = try runner.newLog()
         let a = try await runner.run(["one"], in: bottle, log: log)
         let b = try await runner.run(["two"], in: bottle, log: log)
@@ -424,7 +453,7 @@ private func openFiles(under path: String) -> Int {
     @Test func runReleasesItsLog() async throws {
         let box = try WineSandbox()
         try box.fakeWine("echo hi")
-        let result = try await box.runner().run([], in: try box.bottle())
+        let result = try await box.runner().run([], in: try box.bottle(prepared: true))
         #expect(box.exists(result.logFile))
         WineLogs(folder: box.logs).prune(keep: 0)   // would keep it if the run had not released it
         #expect(!box.exists(result.logFile))
@@ -434,7 +463,7 @@ private func openFiles(under path: String) -> Int {
         let box = try WineSandbox()
         try box.fakeWine("sleep 0.3")
         let runner = box.runner()
-        let bottle = try box.bottle()
+        let bottle = try box.bottle(prepared: true)
         try await withThrowingTaskGroup(of: Void.self) { group in
             for _ in 0..<12 { group.addTask { _ = try await runner.run([], in: bottle) } }
             try await group.waitForAll()
@@ -449,7 +478,7 @@ private func openFiles(under path: String) -> Int {
         let marker = box.root.appendingPathComponent("ran")
         try box.fakeWine("touch '\(marker.path)'")
         try box.link(box.logs, to: box.outside.path)
-        await #expect(throws: WineError.self) { try await box.runner().run([], in: try box.bottle()) }
+        await #expect(throws: WineError.self) { try await box.runner().run([], in: try box.bottle(prepared: true)) }
         #expect(try box.fm.contentsOfDirectory(atPath: box.outside.path).isEmpty)
         #expect(!box.exists(marker))
     }

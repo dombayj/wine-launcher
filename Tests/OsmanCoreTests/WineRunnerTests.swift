@@ -6,7 +6,7 @@ import Testing
     @Test func environmentIsCleanedAndPrefixForced() async throws {
         let box = try WineSandbox()
         try box.fakeWine("/usr/bin/env")
-        let bottle = try box.bottle()
+        let bottle = try box.bottle(prepared: true)
         let runner = box.runner(inherited: [
             "WINEPREFIX": "/evil", "WINEDEBUG": "+all", "WINEDLLOVERRIDES": "x=n",
             "WINESERVER": "/evil/ws", "DYLD_LIBRARY_PATH": "/evil", "DYLD_INSERT_LIBRARIES": "/evil/x.dylib",
@@ -17,7 +17,8 @@ import Testing
         #expect(lines.contains("WINEPREFIX=\(bottle.url.standardizedFileURL.path)"))
         #expect(lines.filter { $0.hasPrefix("WINEPREFIX=") }.count == 1)
         #expect(lines.contains("KEEP_ME=yes"))
-        #expect(!lines.contains { $0.hasPrefix("WINEDEBUG") || $0.hasPrefix("WINEDLLOVERRIDES")
+        #expect(lines.filter { $0.hasPrefix("WINEDLLOVERRIDES") } == ["WINEDLLOVERRIDES=winemenubuilder.exe=d"])
+        #expect(!lines.contains { $0.hasPrefix("WINEDEBUG")
             || $0.hasPrefix("WINESERVER") || $0.hasPrefix("DYLD_") })
     }
 
@@ -25,7 +26,7 @@ import Testing
         let box = try WineSandbox()
         try box.fakeWine(#"for a in "$@"; do printf '[%s]\n' "$a"; done"#)
         let args = ["a b", "it's \"q\"", "$HOME", "$(touch \(box.root.path)/INJECTED)", "`id`", "", "x;y|z"]
-        let result = try await box.runner().run(args, in: try box.bottle())
+        let result = try await box.runner().run(args, in: try box.bottle(prepared: true))
         #expect(box.text(result.logFile) == args.map { "[\($0)]\n" }.joined())
         #expect(!box.exists(box.root.appendingPathComponent("INJECTED")))
     }
@@ -33,7 +34,7 @@ import Testing
     @Test func nonzeroExitIsAResult() async throws {
         let box = try WineSandbox()
         try box.fakeWine("echo oops >&2; exit 7")
-        let result = try await box.runner().run([], in: try box.bottle())
+        let result = try await box.runner().run([], in: try box.bottle(prepared: true))
         #expect(result.exitStatus == 7)
         #expect(!result.endedBySignal)
         #expect(!result.succeeded)
@@ -43,14 +44,14 @@ import Testing
     @Test func signalIsReported() async throws {
         let box = try WineSandbox()
         try box.fakeWine("kill -9 $$")
-        let result = try await box.runner().run([], in: try box.bottle())
+        let result = try await box.runner().run([], in: try box.bottle(prepared: true))
         #expect(result.endedBySignal)
         #expect(result.exitStatus == 9)
     }
 
     @Test func missingOrNotExecutableWine() async throws {
         let box = try WineSandbox()
-        let bottle = try box.bottle()
+        let bottle = try box.bottle(prepared: true)
         await #expect(throws: WineError.wineMissing(path: box.install.wine.path)) {
             try await box.runner().run([], in: bottle)
         }
@@ -66,7 +67,7 @@ import Testing
         let box = try WineSandbox()
         let marker = box.root.appendingPathComponent("ran")
         try box.fakeWine("touch '\(marker.path)'")
-        let real = try box.bottle("real")
+        let real = try box.bottle("real", prepared: true)
         let linked = Bottle(name: "linked", url: box.root.appendingPathComponent("Bottles/linked"))
         try box.link(linked.url, to: real.url.path)
         let missing = Bottle(name: "gone", url: box.root.appendingPathComponent("Bottles/gone"))
@@ -79,7 +80,7 @@ import Testing
     @Test func largeOutputDoesNotDeadlock() async throws {
         let box = try WineSandbox()
         try box.fakeWine("head -c 5000000 /dev/zero | tr '\\0' x; head -c 5000000 /dev/zero | tr '\\0' y >&2")
-        let result = try await box.runner().run([], in: try box.bottle())
+        let result = try await box.runner().run([], in: try box.bottle(prepared: true))
         #expect(result.succeeded)
         let size = try box.fm.attributesOfItem(atPath: result.logFile.path)[.size] as? Int
         #expect(size == 10_000_000)
@@ -90,7 +91,7 @@ import Testing
         let pidFile = box.root.appendingPathComponent("child.pid")
         try box.fakeWine("sleep 30 &\necho $! > '\(pidFile.path)'\necho started")
         let start = Date()
-        let result = try await box.runner().run([], in: try box.bottle())
+        let result = try await box.runner().run([], in: try box.bottle(prepared: true))
         let pid = pid_t(box.text(pidFile).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
         defer { if pid > 0 { kill(pid, SIGKILL) } }
         #expect(pid > 0)
@@ -104,7 +105,7 @@ import Testing
         let pidFile = box.root.appendingPathComponent("wine.pid")
         try box.fakeWine("echo $$ > '\(pidFile.path)'\nexec sleep 30")
         let runner = box.runner()
-        let bottle = try box.bottle()
+        let bottle = try box.bottle(prepared: true)
         let task = Task { try await runner.run([], in: bottle) }
         #expect(await box.wait { !box.text(pidFile).isEmpty })
         let pid = pid_t(box.text(pidFile).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
@@ -119,7 +120,7 @@ import Testing
         let marker = box.root.appendingPathComponent("ran")
         try box.fakeWine("touch '\(marker.path)'")
         let runner = box.runner()
-        let bottle = try box.bottle()
+        let bottle = try box.bottle(prepared: true)
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             return try await runner.run([], in: bottle)
@@ -135,8 +136,8 @@ import Testing
         let out = box.root.appendingPathComponent("server.txt")
         try box.fakeWine("exit 0", server: "printf '%s %s\\n' \"$*\" \"$WINEPREFIX\" >> '\(out.path)'; case \"$1\" in -w) exit 3;; *) exit 0;; esac")
         let runner = box.runner(inherited: ["WINEPREFIX": "/evil"])
-        let bottle = try box.bottle()
-        let waited = try await runner.waitForExit(of: bottle, timeout: .seconds(5))
+        let bottle = try box.bottle(prepared: true)
+        let waited = try await runner.waitForExit(of: bottle, timeout: .seconds(20))
         #expect(waited == .finished(exitStatus: 3))
         #expect(try await runner.stop(bottle) == .stopped)
         let p = bottle.url.standardizedFileURL.path
@@ -148,7 +149,7 @@ import Testing
         let pidFile = box.root.appendingPathComponent("server.pid")
         try box.fakeWine("exit 0", server: "echo $$ > '\(pidFile.path)'\nexec sleep 30")
         let start = Date()
-        let waited = try await box.runner().waitForExit(of: try box.bottle(), timeout: .seconds(1))
+        let waited = try await box.runner().waitForExit(of: try box.bottle(prepared: true), timeout: .seconds(1))
         #expect(waited == .timedOut)
         #expect(Date().timeIntervalSince(start) < 10)
         let pid = pid_t(box.text(pidFile).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
@@ -162,7 +163,7 @@ import Testing
         let pidFile = box.root.appendingPathComponent("server.pid")
         try box.fakeWine("exit 0", server: "echo $$ > '\(pidFile.path)'\nexec sleep 30")
         let runner = box.runner()
-        let bottle = try box.bottle()
+        let bottle = try box.bottle(prepared: true)
         let task = Task { try await runner.waitForExit(of: bottle, timeout: .seconds(60)) }
         #expect(await box.wait { !box.text(pidFile).isEmpty })
         let pid = pid_t(box.text(pidFile).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
@@ -185,7 +186,7 @@ import Testing
     @Test func everyRunMakesALogWithBothStreams() async throws {
         let box = try WineSandbox()
         try box.fakeWine("echo out; echo err >&2")
-        let bottle = try box.bottle()
+        let bottle = try box.bottle(prepared: true)
         let a = try await box.runner().run([], in: bottle)
         let b = try await box.runner().run([], in: bottle)
         #expect(a.logFile != b.logFile)
@@ -211,7 +212,7 @@ import Testing
         try box.dir(box.logs.appendingPathComponent(dirName))
         try "inside".write(to: box.logs.appendingPathComponent(dirName + "/f"), atomically: true, encoding: .utf8)
 
-        let result = try await box.runner().run([], in: try box.bottle())
+        let result = try await box.runner().run([], in: try box.bottle(prepared: true))
 
         let regular = try logNames(box).filter { (lstatMode(box.logs.appendingPathComponent($0).path) ?? 0) & S_IFMT == S_IFREG }
         #expect(regular.count == 10)

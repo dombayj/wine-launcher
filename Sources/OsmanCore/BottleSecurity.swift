@@ -81,7 +81,7 @@ public enum BottleSecurity {
         report.leftAlone = plan.leftAlone
         try planUsers(ctx, &actions)
         try planDriveCLinks(ctx, &report)
-        try apply(actions, &report)
+        try apply(actions, ctx, &report)
         let done = try sweepDrives(ctx, remove: true)
         if let problem = done.problem { throw problem }
         report.removedLinks = done.removed
@@ -225,25 +225,43 @@ public enum BottleSecurity {
 
     // MARK: - Doing
 
-    private static func apply(_ actions: [Action], _ report: inout SecurityReport) throws {
+    private static func apply(_ actions: [Action], _ ctx: Context, _ report: inout SecurityReport) throws {
         for action in actions {
             switch action {
             case .replaceWithFolder(let path, let shown):
+                if try replaceWithFolder(path, shown, ctx) { report.replacedFolders.append(shown) }
+            }
+        }
+    }
+
+    /// Replaces a link that leads outside by an empty private folder. Returns
+    /// false if there is nothing left to replace. A running program may change
+    /// things meanwhile, so each try looks again first: only a link that still
+    /// leads outside is removed, never a real file or folder.
+    private static func replaceWithFolder(_ path: String, _ shown: String, _ ctx: Context) throws -> Bool {
+        let parent = (path as NSString).deletingLastPathComponent
+        var removed = false
+        var reason = ""
+        for _ in 0..<20 {
+            if let mode = lstatMode(path) {
+                guard mode & S_IFMT == S_IFLNK else { return false }
+                if let real = realPath(path), ctx.isInside(real) { return false }
                 if unlink(path) != 0 {
                     if errno == ENOENT { continue }   // vanished meanwhile
                     throw WineError.cannotSecure(shown, reason: String(cString: strerror(errno)))
                 }
-                do {
-                    try FileManager.default.createDirectory(
-                        atPath: path, withIntermediateDirectories: false,
-                        attributes: [.posixPermissions: 0o700])
-                } catch {
-                    if isMissing(error) { continue }   // its parent vanished meanwhile
-                    throw WineError.cannotSecure(shown, reason: (error as NSError).localizedDescription)
-                }
-                report.replacedFolders.append(shown)
+                removed = true
+            } else if !removed || lstatMode(parent) == nil {
+                return false   // the link, or the folder it was in, is gone
             }
+            if mkdir(path, 0o700) == 0 { return true }
+            let code = errno
+            reason = String(cString: strerror(code))
+            // EEXIST: something new is there. EINVAL: macOS is deleting the parent.
+            guard [EEXIST, ENOENT, ENOTDIR, EINVAL].contains(code) else { break }
+            usleep(1000)
         }
+        throw WineError.cannotSecure(shown, reason: reason)
     }
 
     private static func list(_ path: String, _ shown: String, missingIsEmpty: Bool = false) throws -> [String] {

@@ -127,10 +127,9 @@ First job: create, list and delete bottles, with tests and no UI.
 ## Checkpoint (2026-12-14)
 
 - Bottle logic: done and reviewed.
-- Running Wine: written, and all 123 tests pass with a fake Wine. The last round of
-  fixes still needs its final review and a short check with real Wine; the Mac's disk
-  filled up before they could run.
-- Next: free up disk space (aim for 25 GB), do those two checks, then start Steam setup.
+- Running Wine: done, reviewed, and checked with real Wine in temporary bottles. All 136
+  tests pass.
+- Next: Steam setup.
 
 Found with real Wine 11.0_1:
 
@@ -143,6 +142,22 @@ Found with real Wine 11.0_1:
   Steam's installer into `drive_c` and start it by its `C:\` path.
 - During a Steam session, keep `keepDrivesSecure` running the whole time.
 - Crashed Wine processes can get stuck until the Mac is restarted.
+- Wine's menu builder writes menu entries and icons to `~/.local/share`, outside the bottle.
+  It is switched off in the environment and in each bottle's registry. Files from earlier
+  runs are still there; ask Osman before removing them.
+- Cancelling or timing out a run also ends the program it started. Start Steam without a
+  timeout, and never cancel that run.
+- `prepare` took 14 to 24 seconds. Its log always shows some errors (menu builder 126,
+  RpcSs, services 1053 and 1115); they are harmless.
+- Windows exit codes above 255 are not reported correctly.
 
 Decided: bottle names cannot contain `:`. Setting up a bottle that is in use is refused,
 and never stops what is running in it.
+Logs are limited to 50 MB each, keeping the start and the newest part.
+
+Still open:
+
+- What happens when the user quits Osman while Steam runs. Nothing then removes links to
+  Mac disks or limits the log.
+- Deleting a bottle does not check whether it is in use. Stop its programs first.
+- Not tested with real Wine: `prepare` failing or being cancelled halfway, and a full disk.

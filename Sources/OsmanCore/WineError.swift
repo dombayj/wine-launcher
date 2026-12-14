@@ -19,6 +19,8 @@ public enum WineError: Error, Equatable, CustomStringConvertible, LocalizedError
     case bottleNotSafe(String)
     case bottleInUse(String)
     case logFinished
+    case bottleNotPrepared(String)
+    case bottleBeingSetUp(String)
 
     public var description: String {
         switch self {
@@ -52,6 +54,10 @@ public enum WineError: Error, Equatable, CustomStringConvertible, LocalizedError
             return "This bottle is in use. \"\(name)\" already has Wine programs running, so nothing was changed. Close them first."
         case .logFinished:
             return "That log was already finished and cannot be written to any more."
+        case .bottleNotPrepared(let name):
+            return "The bottle \"\(name)\" has not been set up yet, so Wine was not started. Set it up first; otherwise Wine would give its programs access to the Mac's folders."
+        case .bottleBeingSetUp(let name):
+            return "The bottle \"\(name)\" is being set up right now, so Wine was not started. Try again when that has finished."
         case .bottleNotSafe(let name):
             return "The bottle \"\(name)\" may still be able to reach files on this Mac and is not safe to use. Remove it and create it again."
         }

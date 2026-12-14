@@ -13,6 +13,17 @@ public struct WineRunResult: Equatable, Sendable {
     /// bottle may then still reach Mac files. Never ignore it.
     public let driveLinkError: WineError?
     public var succeeded: Bool { exitStatus == 0 && !endedBySignal && driveLinkError == nil }
+
+    /// The same result with what a later securing found added to the report.
+    func adding(_ more: SecurityReport) -> WineRunResult {
+        var report = securityReport
+        report.removedLinks += more.removedLinks
+        report.replacedFolders += more.replacedFolders
+        report.leftAlone += more.leftAlone.filter { !report.leftAlone.contains($0) }
+        report.outsideLinks = more.outsideLinks   // the newest look at `drive_c`
+        return WineRunResult(exitStatus: exitStatus, endedBySignal: endedBySignal, logFile: logFile,
+                             securityReport: report, driveLinkError: driveLinkError)
+    }
 }
 
 public enum WineWaitResult: Equatable, Sendable {
@@ -30,9 +41,11 @@ public enum WineStopResult: Equatable, Sendable {
 ///
 /// Cancellation: cancelling the task sends SIGTERM to the one process this call
 /// started (`wine`, `wineserver -w`, ...), SIGKILL if it is still there after
-/// `terminationGrace`, and then throws `CancellationError`. It does NOT stop
-/// the Windows programs: Wine starts a `wineserver` and other background
-/// processes of its own, which keep running. Use `stop(_:)` for that. If a
+/// `terminationGrace`, and then throws `CancellationError`. A timeout does the
+/// same. With real Wine this also ends the Windows program that was started
+/// directly (seen with Notepad), without a clean exit, so never cancel or time
+/// out a run of Steam. Programs started by that program, `wineserver` and
+/// Wine's other background processes keep running; use `stop(_:)` for those. If a
 /// process ignores even SIGKILL, the call gives up after `giveUpAfter` and
 /// throws `processWontStop`.
 ///
@@ -58,31 +71,65 @@ public struct WineRunner: Sendable {
     public let terminationGrace: Duration
     public let giveUpAfter: Duration
     /// How long `prepare` waits for `wineserver -w` to return before deciding the bottle is in use.
+    /// Real Wine took up to 4.2 seconds for a bottle that was not in use.
     public let inUseCheck: Duration
+    /// A log over this many bytes is cut (see `WineLogs`).
+    public let logLimit: Int64
+    /// How often logs still held open are checked against `logLimit`.
+    public let logCheckInterval: Duration
     private let inherited: [String: String]
 
-    /// `inheritedEnvironment` is injectable for tests.
+    /// `inheritedEnvironment`, `logLimit` and `logCheckInterval` are injectable for tests.
     public init(install: WineInstall, logsFolder: URL,
                 terminationGrace: Duration = .seconds(3), giveUpAfter: Duration = .seconds(5),
-                inUseCheck: Duration = .seconds(5),
+                inUseCheck: Duration = .seconds(10),
+                logLimit: Int64 = 50 * 1024 * 1024, logCheckInterval: Duration = .seconds(5),
                 inheritedEnvironment: [String: String] = ProcessInfo.processInfo.environment) {
         self.install = install
         self.logsFolder = logsFolder
         self.terminationGrace = terminationGrace
         self.giveUpAfter = giveUpAfter
         self.inUseCheck = inUseCheck
+        self.logLimit = logLimit
+        self.logCheckInterval = logCheckInterval
         self.inherited = inheritedEnvironment
     }
 
     /// The inherited environment without `WINE*` and `DYLD_*`, MoltenVK told to
     /// log only warnings and errors (`extra` can change that), then `extra`,
     /// and `WINEPREFIX` set to the bottle last, so nothing can override it.
+    /// `WINEDLLOVERRIDES` always switches off `winemenubuilder.exe` (which would
+    /// write menu entries, file types and icons outside the bottle), added to
+    /// whatever `extra` passes; any setting for it in `extra` is dropped.
     func environment(for bottle: Bottle, extra: [String: String] = [:]) -> [String: String] {
         var env = inherited.filter { !$0.key.hasPrefix("WINE") && !$0.key.hasPrefix("DYLD_") }
         env["MVK_CONFIG_LOG_LEVEL"] = "2"
         env.merge(extra) { _, new in new }
+        env["WINEDLLOVERRIDES"] = Self.overrides(adding: extra["WINEDLLOVERRIDES"])
         env["WINEPREFIX"] = bottle.url.standardizedFileURL.path
         return env
+    }
+
+    static let menuBuilderOff = "winemenubuilder.exe=d"
+
+    /// The caller's overrides (`dll1,dll2=n;dll3=b`) without any entry for
+    /// `winemenubuilder`, then ours last.
+    static func overrides(adding caller: String?) -> String {
+        var kept: [String] = []
+        for entry in (caller ?? "").split(separator: ";", omittingEmptySubsequences: true) {
+            let parts = entry.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let names = parts[0].split(separator: ",", omittingEmptySubsequences: true).filter {
+                let n = $0.trimmingCharacters(in: .whitespaces).lowercased()
+                return n != "winemenubuilder" && n != "winemenubuilder.exe"
+            }
+            if names.isEmpty { continue }
+            kept.append(names.joined(separator: ",") + (parts.count > 1 ? "=" + parts[1] : ""))
+        }
+        return (kept + [menuBuilderOff]).joined(separator: ";")
+    }
+
+    private static func lockKey(_ bottle: Bottle) -> String {
+        realPath(bottle.url.standardizedFileURL.path) ?? bottle.url.standardizedFileURL.path
     }
 
     private func check(_ bottle: Bottle) throws {
@@ -90,6 +137,18 @@ public struct WineRunner: Sendable {
         guard let mode = lstatMode(bottle.url.standardizedFileURL.path), mode & S_IFMT == S_IFDIR else {
             throw WineError.notARealFolder(bottle.name)
         }
+    }
+
+    /// Wine builds a bottle that was not set up with `z:` and links to the Mac's
+    /// folders, so a run needs real `drive_c` and `dosdevices` folders and a
+    /// `c:` link to the bottle's own `drive_c`. Checked before anything starts.
+    private func checkPrepared(_ bottle: Bottle) throws {
+        let root = bottle.url.standardizedFileURL.path
+        func isDir(_ path: String) -> Bool { (lstatMode(path) ?? 0) & S_IFMT == S_IFDIR }
+        guard isDir(root + "/drive_c"), isDir(root + "/dosdevices"),
+              (lstatMode(root + "/dosdevices/c:") ?? 0) & S_IFMT == S_IFLNK,
+              let c = realPath(root + "/dosdevices/c:"), c == realPath(root + "/drive_c")
+        else { throw WineError.bottleNotPrepared(bottle.name) }
     }
 
     /// Wine needs a valid working directory: the bottle's real `drive_c`.
@@ -127,7 +186,8 @@ public struct WineRunner: Sendable {
     /// A new log that several runs can share (pass it to `run` and `prepare`).
     /// It counts as one log. Call `finish()` when done.
     public func newLog() throws -> WineLog {
-        let logs = WineLogs(folder: logsFolder)
+        let logs = WineLogs(folder: logsFolder, limit: logLimit, checkInterval: logCheckInterval)
+        logs.prune(keep: 9)   // first, so a full disk does not stop old logs from being cleared
         let log = try logs.create()
         logs.prune()
         return log
@@ -145,15 +205,24 @@ public struct WineRunner: Sendable {
                     timeout: Duration? = nil, log: WineLog? = nil,
                     onDriveLinkProblem: DriveLinkProblemHandler? = nil) async throws -> WineRunResult {
         try await run(arguments, in: bottle, extraEnvironment: extraEnvironment, timeout: timeout, log: log,
-                      onDriveLinkProblem: onDriveLinkProblem, launched: nil)
+                      onDriveLinkProblem: onDriveLinkProblem, launched: nil, insidePrepare: false)
     }
 
-    /// `launched` is set just before Wine is started.
+    /// `launched` is set just before Wine is started. `insidePrepare` is only
+    /// for `prepare`'s own runs, which are not refused because of its record
+    /// in `BottleLocks`; callers outside this file cannot use it.
     func run(_ arguments: [String], in bottle: Bottle, extraEnvironment: [String: String],
              timeout: Duration?, log: WineLog?, onDriveLinkProblem: DriveLinkProblemHandler?,
-             launched: Flag?) async throws -> WineRunResult {
+             launched: Flag?, insidePrepare: Bool) async throws -> WineRunResult {
         try check(bottle)
+        try checkPrepared(bottle)
         try checkProgram(arguments, bottle)
+        // Registered before any await or launch, released on every exit.
+        let key = Self.lockKey(bottle)
+        if !insidePrepare {
+            guard BottleLocks.acquireRun(key) else { throw WineError.bottleBeingSetUp(bottle.name) }
+        }
+        defer { if !insidePrepare { BottleLocks.releaseRun(key) } }
         try Task.checkCancellation()
         let security = try BottleSecurity.secure(bottle)
         let target = try log ?? newLog()
@@ -255,8 +324,8 @@ public struct WineRunner: Sendable {
 
     /// Sets up a new bottle. A bottle that already has Wine programs running
     /// (`wineserver -w` does not return within `inUseCheck`, set when creating the runner), or that another
-    /// `prepare` in this app is working on, is refused with `bottleInUse` and
-    /// never stopped.
+    /// `prepare` or a `run` in this app is working on, is refused with `bottleInUse` and
+    /// never stopped. While `prepare` works, `run` on the bottle is refused too.
     ///
     /// Then, before Wine has run, the bottle gets `drive_c`, `dosdevices` with
     /// only `c:` and private user folders for `userName` (see
@@ -280,9 +349,9 @@ public struct WineRunner: Sendable {
                         cleanupTimeout: Duration = .seconds(30)) async throws -> WineRunResult {
         try check(bottle)
         if let log, !log.isOpen { throw WineError.logFinished }
-        let key = realPath(bottle.url.standardizedFileURL.path) ?? bottle.url.standardizedFileURL.path
-        guard BottleLocks.acquire(key) else { throw WineError.bottleInUse(bottle.name) }
-        defer { BottleLocks.release(key) }
+        let key = Self.lockKey(bottle)
+        guard BottleLocks.acquirePrepare(key) else { throw WineError.bottleInUse(bottle.name) }
+        defer { BottleLocks.releasePrepare(key) }
         switch try await waitForExit(of: bottle, timeout: inUseCheck) {
         case .finished(exitStatus: 0): break
         case .timedOut: throw WineError.bottleInUse(bottle.name)
@@ -295,12 +364,22 @@ public struct WineRunner: Sendable {
         defer { if log == nil { target.finish() } }
 
         let launched = Flag()
-        let result: WineRunResult
+        var result: WineRunResult
         do {
             result = try await run(["wineboot", "--init"], in: bottle,
                                    extraEnvironment: ["WINEDLLOVERRIDES": "mscoree,mshtml="],
-                                   timeout: bootTimeout, log: target, onDriveLinkProblem: nil, launched: launched)
+                                   timeout: bootTimeout, log: target, onDriveLinkProblem: nil,
+                                   launched: launched, insidePrepare: true)
             if let problem = result.driveLinkError { throw problem }
+            if result.succeeded {
+                // The same switch-off as in the environment, kept in the bottle itself.
+                result = try await run(
+                    ["reg", "add", "HKCU\\Software\\Wine\\DllOverrides", "/v", "winemenubuilder.exe",
+                     "/t", "REG_SZ", "/d", "", "/f"],
+                    in: bottle, extraEnvironment: [:], timeout: bootTimeout, log: target,
+                    onDriveLinkProblem: nil, launched: launched, insidePrepare: true)
+                if let problem = result.driveLinkError { throw problem }
+            }
             if result.succeeded {
                 switch try await waitForExit(of: bottle, timeout: waitTimeout) {
                 case .finished(exitStatus: 0): break
@@ -308,7 +387,7 @@ public struct WineRunner: Sendable {
                 case .endedBySignal(let signal): throw WineError.wineserverFailed("it was ended by signal \(signal).")
                 case .timedOut: throw WineError.waitTimedOut
                 }
-                try BottleSecurity.secure(bottle)
+                result = result.adding(try BottleSecurity.secure(bottle))
             }
         } catch {
             if launched.isSet { try await cleanUp(bottle, timeout: cleanupTimeout) }
@@ -343,16 +422,33 @@ final class Flag: @unchecked Sendable {
     var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
 }
 
-/// Bottles a `prepare` in this process is working on, by real path.
+/// What is going on in each bottle of this process, by real path. Any number
+/// of runs may share a bottle; `prepare` needs it alone. Each side is refused
+/// while the other is active. (Programs left by earlier runs or other apps are
+/// found by `prepare`'s `wineserver -w` check instead.)
 enum BottleLocks {
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var held: Set<String> = []
-    static func acquire(_ key: String) -> Bool {
+    nonisolated(unsafe) private static var runs: [String: Int] = [:]
+    nonisolated(unsafe) private static var preparing: Set<String> = []
+
+    static func acquireRun(_ key: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return held.insert(key).inserted
+        guard !preparing.contains(key) else { return false }
+        runs[key, default: 0] += 1
+        return true
     }
-    static func release(_ key: String) {
+    static func releaseRun(_ key: String) {
         lock.lock(); defer { lock.unlock() }
-        held.remove(key)
+        let left = (runs[key] ?? 1) - 1
+        runs[key] = left > 0 ? left : nil
+    }
+    static func acquirePrepare(_ key: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard runs[key] == nil else { return false }
+        return preparing.insert(key).inserted
+    }
+    static func releasePrepare(_ key: String) {
+        lock.lock(); defer { lock.unlock() }
+        preparing.remove(key)
     }
 }

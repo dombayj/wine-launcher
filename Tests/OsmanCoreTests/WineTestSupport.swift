@@ -30,16 +30,22 @@ final class WineSandbox: @unchecked Sendable {
     }
 
     /// `inUseCheck` is generous because the first start of a new script can be slow under load.
-    func runner(inherited: [String: String] = [:], inUseCheck: Duration = .seconds(20)) -> WineRunner {
+    func runner(inherited: [String: String] = [:], inUseCheck: Duration = .seconds(20),
+                logLimit: Int64 = 50 * 1024 * 1024, logCheckInterval: Duration = .seconds(5)) -> WineRunner {
         WineRunner(install: install, logsFolder: logs,
                    terminationGrace: .milliseconds(300), giveUpAfter: .seconds(2), inUseCheck: inUseCheck,
+                   logLimit: logLimit, logCheckInterval: logCheckInterval,
                    inheritedEnvironment: ["PATH": "/usr/bin:/bin"].merging(inherited) { _, new in new })
     }
 
-    func bottle(_ name: String = "steam") throws -> Bottle {
+    /// A bare bottle folder. With `prepared`, seeded like a set-up bottle (real
+    /// `drive_c`, `dosdevices` with `c:`), because `run` refuses any other.
+    func bottle(_ name: String = "steam", prepared: Bool = false) throws -> Bottle {
         let url = root.appendingPathComponent("Bottles/\(name)", isDirectory: true)
         try fm.createDirectory(at: url, withIntermediateDirectories: true)
-        return Bottle(name: name, url: url)
+        let bottle = Bottle(name: name, url: url)
+        if prepared { try BottleSecurity.seedPrivateLayout(bottle, userName: "tester") }
+        return bottle
     }
 
     /// Shell lines: put a drive link in, then make `dosdevices` read-only so it cannot be
