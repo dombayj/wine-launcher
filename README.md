@@ -16,6 +16,28 @@ tried so far.
 
 ## How to install it
 
+Open the Terminal app, paste this line and press Return:
+
+    curl -fsSL https://raw.githubusercontent.com/dombayj/wine-launcher/main/install.sh | bash
+
+It downloads Dombay, checks it, puts it in your Applications folder and opens it. It needs nothing
+installed first, and it never asks for your password. If your Mac does not have Rosetta yet, it
+explains this and lets you read and accept Apple's licence yourself. Then click Steam.
+
+Read the script first if you like: [install.sh](install.sh).
+
+### Update
+
+Run the same line again. If Dombay is open, quit it first. Your Steam, games and saves stay as they are.
+
+### Uninstall
+
+Delete `Dombay.app` from your Applications folder. This keeps your Steam, games and saves. If you also
+delete the folder `~/Library/Application Support/Dombay`, you delete Steam, your games and their saves
+that are in it.
+
+### Install by hand instead
+
 1. Go to the Releases page of this repository and download `Dombay.zip`.
 2. Open the zip. It contains `Dombay` and a file called "Read me first".
 3. Move Dombay to your Applications folder.
@@ -53,7 +75,7 @@ off part of its protection.
 
 ## Build it yourself
 
-You need Apple's Command Line Tools (run `xcode-select --install` in the Terminal).
+To build from source you need Apple's Command Line Tools (run `xcode-select --install` in the Terminal).
 
 - Build: `swift build`
 - Test: `swift test`
