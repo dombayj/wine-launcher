@@ -49,6 +49,14 @@ public struct SteamTimings: Sendable {
     /// pause after 30 failures in a row.
     public var failureRetry: Duration = .seconds(1)
     public var slowFailureRetry: Duration = .seconds(5)
+    /// A first Steam that has not changed any file or download figure for this long, with no download
+    /// under way and no window started, is stuck and is started again.
+    public var stuckAfterUpdate: Duration = .seconds(90)
+    /// The same, when there is a sign of a crash (`virtual_setup_exception` in Wine's log, or an update
+    /// that ended with "Update complete" and no new start).
+    public var stuckAfterCrash: Duration = .seconds(20)
+    /// How often a stuck or early-ended first Steam is started again before the error is given.
+    public var stuckRestarts: Int = 3
 
     public init() {}
 }
@@ -806,15 +814,21 @@ public final class SteamStore: @unchecked Sendable {
         let problems = context.problems
         let clock = SuspendingClock()
         let weStarted = !(try await steamIsRunning(bottle, problems: problems, probeBusy: true))
-        let launcherEnded = Flag()
+        var launcherEnded = Flag()
         let updateLog = SteamUpdateLog(steamFolder: SteamPaths.path(bottle, SteamPaths.steamFolder))
         var startTask: Task<Void, Never>?
         let watcher = DriveLinkWatcher.start(bottle, onProblem: problems.handler)
         do {
             try Task.checkCancellation()
-            if weStarted {
+            // Only a setup of a new bottle may start Steam again: nobody else can be in a game there.
+            let restartable = weStarted && context.mayForce && !context.repairing
+            let crashScan = WineCrashScan(url: try logs.main().url)
+            var restarts = 0
+            func launch() throws {
                 let log = try logs.main()
                 let runner = self.runner
+                let ended = Flag()
+                launcherEnded = ended
                 // Not a child of the caller: cancelling the caller must not kill Steam in the middle of its
                 // update by accident. It is cancelled only by a setup that failed.
                 startTask = Task {
@@ -822,13 +836,34 @@ public final class SteamStore: @unchecked Sendable {
                                                           log: log, onDriveLinkProblem: problems.handler) {
                         problems.note(result)
                     }
-                    launcherEnded.set()
+                    ended.set()
                 }
             }
+            if weStarted { try launch() }
             var last = fix.updateSignature()
             var changedAt = clock.now
             var endedByItself = false
             var shown: SteamUpdateLog.Download?
+            /// Stops this bottle's Wine programs, waits until they are gone and starts Steam again in the
+            /// same bottle, so that what it has downloaded stays. Gives the error when the limit is reached.
+            func startAgain(_ limitError: Error) async throws {
+                guard restarts < timings.stuckRestarts else { throw limitError }
+                restarts += 1
+                await Task.detached { [self] in
+                    _ = try? await runner.stop(bottle, timeout: timings.stopWait)
+                    _ = try? await runner.waitForExit(of: bottle, timeout: timings.stopWait)
+                }.value
+                await settleLauncher(startTask, ended: launcherEnded, wait: timings.launcherEndWait)
+                try Task.checkCancellation()
+                if case .timedOut = try await runner.waitForExit(of: bottle, timeout: timings.stopWait) {
+                    throw SteamError.steamWouldNotClose
+                }
+                try Task.checkCancellation()
+                crashScan.clear()
+                try launch()
+                last = fix.updateSignature()
+                changedAt = clock.now
+            }
             while true {
                 try Task.checkCancellation()
                 let download = updateLog.download()
@@ -841,11 +876,29 @@ public final class SteamStore: @unchecked Sendable {
                 let signature = fix.updateSignature()
                 if signature != last { last = signature; changedAt = clock.now }
                 let present = fix.downloadedFileExists()
+                // Stuck: nothing changes, no download is under way and no window has started. A slow
+                // download never counts, since its figures keep changing. A sign of a crash shortens the
+                // wait, also when the file is there (a half-finished update must not be taken as done).
+                if restartable, download == nil, !updateLog.windowsStarted() {
+                    crashScan.poll()
+                    let quiet = changedAt.duration(to: clock.now)
+                    let sign = crashScan.seen || updateLog.endedAfterUpdate()
+                    if quiet >= timings.stuckAfterUpdate || (sign && quiet >= timings.stuckAfterCrash) {
+                        try await startAgain(SteamError.updateTookTooLong)
+                        continue
+                    }
+                }
                 if present, changedAt.duration(to: clock.now) >= timings.quietPeriod { break }
                 // Without the fix Steam's windows stay black, so it is closed as soon as they are starting.
                 if present, download == nil, updateLog.windowsStarted() { break }
                 if !weStarted || launcherEnded.isSet, !(try await isBusy(bottle)) {
-                    guard present else { throw SteamError.steamEndedBeforeUpdate(logFile: try logs.main().url) }
+                    guard present else {
+                        if restartable {
+                            try await startAgain(SteamError.steamEndedBeforeUpdate(logFile: try logs.main().url))
+                            continue
+                        }
+                        throw SteamError.steamEndedBeforeUpdate(logFile: try logs.main().url)
+                    }
                     endedByItself = true
                     break
                 }

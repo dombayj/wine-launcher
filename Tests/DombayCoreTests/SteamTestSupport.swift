@@ -338,6 +338,16 @@ final class SteamEnv: @unchecked Sendable {
     w="$d/bin/cef/cef.win64"
     if [ -f "$S/steam-exits-now" ]; then rm -f "$S/procs/$$"; exit 0; fi
     if [ -f "$S/steam-fails" ]; then rm -f "$S/procs/$$"; exit 3; fi
+    # Hangs like a Steam that crashed under Rosetta: nothing changes. The file `stuck` holds how many
+    # starts hang ("always" for all); the hang ends only when the bottle's programs are stopped.
+    if [ -f "$S/stuck" ]; then
+      n=$(cat "$S/stuck")
+      if [ "$n" = always ] || [ "${n:-0}" -gt 0 ]; then
+        [ "$n" = always ] || echo $((n-1)) > "$S/stuck"
+        while [ $SECONDS -lt 60 ]; do sleep 0.05; done
+        rm -f "$S/procs/$$"; exit 0
+      fi
+    fi
     if [ -f "$S/links-drive" ]; then
       if ln -s / "$WINEPREFIX/dosdevices/d:" 2>/dev/null; then touch "$S/link-made"; fi
     fi

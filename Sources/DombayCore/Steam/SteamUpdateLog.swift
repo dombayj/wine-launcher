@@ -40,7 +40,10 @@ struct SteamUpdateLog {
     }
 
     /// The download that is going on now, or nil if there is none or it is not known.
-    func download() -> Download? {
+    func download() -> Download? { tailOfThisRun().flatMap(Self.parse) }
+
+    /// Up to 8 KB from the end of the log, not reaching back before this run. Nil if not known.
+    func tailOfThisRun() -> String? {
         let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -50,7 +53,7 @@ struct SteamUpdateLog {
         let first = size < start ? 0 : start   // shorter than before: Steam began a new file
         let from = max(first, size > 8192 ? size - 8192 : 0)
         guard (try? file.seek(toOffset: from)) != nil, let data = try? file.read(upToCount: 8192) else { return nil }
-        return Self.parse(String(decoding: data, as: UTF8.self))
+        return String(decoding: data, as: UTF8.self)
     }
 
     /// The newest complete line decides. Any line other than a download figure means that Steam is doing
