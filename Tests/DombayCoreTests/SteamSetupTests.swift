@@ -34,7 +34,7 @@ final class Steps: @unchecked Sendable {
         #expect(env.has("installer-copy-was-there"))
         #expect(!env.box.exists(result.bottle.url.appendingPathComponent("drive_c/SteamSetup.exe")))
         // The fix is in place, Steam is closed, the bottle is Steam's main bottle.
-        #expect(env.read(result.bottle, "steamwebhelper_real.exe") == Data(repeating: 0x4F, count: 4000))
+        #expect(env.read(result.bottle, "steamwebhelper_real.exe") == env.original)
         #expect(env.read(result.bottle, "steamwebhelper.exe") == env.padded(4000))
         #expect(env.running().isEmpty)
         #expect(result.bottle.name == "Steam")

@@ -79,9 +79,15 @@ final class SteamGate: @unchecked Sendable {
         let asked = lock.withLock { epoch }
         await acquire()
         defer { release() }
-        guard lock.withLock({ epoch }) == asked, !Task.isCancelled else { throw CancellationError() }
-        let task = Task { try await body() }
-        lock.withLock { cancelStartup = { task.cancel() } }
+        // One step under the lock: a close that comes later finds the cancel handler, and one that came
+        // earlier is seen in the epoch. There is no moment in between.
+        let task: Task<T, Error>? = lock.withLock {
+            guard epoch == asked, !Task.isCancelled else { return nil }
+            let task = Task { try await body() }
+            cancelStartup = { task.cancel() }
+            return task
+        }
+        guard let task else { throw CancellationError() }
         defer { lock.withLock { cancelStartup = nil } }
         return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }

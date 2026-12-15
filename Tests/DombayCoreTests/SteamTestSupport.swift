@@ -14,8 +14,24 @@ final class SteamEnv: @unchecked Sendable {
     var base: URL { box.root.appendingPathComponent("fake", isDirectory: true) }
     var helperURL: URL { box.root.appendingPathComponent("helper.exe") }
     let helperData = Data("MZ-dombay-helper".utf8) + SteamWebHelperFix.marker + Data(repeating: 0x41, count: 100)
-    let original = Data(repeating: 0x4F, count: 4000)    // "Steam's" steamwebhelper.exe
-    let newOriginal = Data(repeating: 0x4E, count: 5000) // what a Steam update brings
+    let original = SteamEnv.program(size: 4000, fill: 0x4F)    // "Steam's" steamwebhelper.exe
+    let newOriginal = SteamEnv.program(size: 5000, fill: 0x4E) // what a Steam update brings
+
+    /// A small but complete Windows program: `MZ`, a PE header with one section, and `fill` as its data.
+    /// It is `size` bytes long; cut it short and it is no longer complete.
+    static func program(size: Int, fill: UInt8) -> Data {
+        var d = [UInt8](repeating: fill, count: size)
+        for i in 0..<0x80 { d[i] = 0 }
+        d[0] = 0x4D; d[1] = 0x5A
+        d[0x3C] = 0x40                                   // the PE header is at 0x40
+        d[0x40] = 0x50; d[0x41] = 0x45                   // "PE\0\0"
+        d[0x46] = 1                                      // one section
+        let table = 0x40 + 24                            // no optional header
+        let raw = size - 0x80
+        for i in 0..<4 { d[table + 16 + i] = UInt8((raw >> (8 * i)) & 0xFF) }   // SizeOfRawData
+        d[table + 20] = 0x80                             // PointerToRawData
+        return Data(d)
+    }
     private var children: [Process] = []
     private let trashed = Trashed()
 
@@ -43,6 +59,7 @@ final class SteamEnv: @unchecked Sendable {
         try fm.createDirectory(at: state(bottle).appendingPathComponent("procs"), withIntermediateDirectories: true)
         try Self.steamScript.write(to: state(bottle).appendingPathComponent("steam.sh"), atomically: true, encoding: .utf8)
         try Self.gameScript.write(to: state(bottle).appendingPathComponent("game.sh"), atomically: true, encoding: .utf8)
+        try original.write(to: state(bottle).appendingPathComponent("original.exe"))   // what Steam "downloads"
     }
 
     deinit {
@@ -214,6 +231,12 @@ final class SteamEnv: @unchecked Sendable {
             exit 0 ;;
           reg) exit 0 ;;
           tasklist)
+            if [ -f "$S/tasklist-slow" ]; then n=$(cat "$S/tasklist-slow"); sleep "${n:-1.5}"; touch "$S/tasklist-done"; fi
+            fake=0
+            if [ -f "$S/tasklist-fake-steam" ]; then
+              c=$(cat "$S/tl-count" 2>/dev/null); c=$(( ${c:-0} + 1 )); echo $c > "$S/tl-count"
+              if [ "$c" -ge "$(cat "$S/tasklist-fake-steam")" ]; then fake=1; fi
+            fi
             if [ -f "$S/tasklist-fails" ]; then echo "tasklist: failed"; exit 1; fi
             echo "0024:fixme:tasklist:main stub" >&2
             if [ -f "$S/tasklist-garbage" ]; then printf 'Image Name\r\n'; exit 0; fi
@@ -225,6 +248,7 @@ final class SteamEnv: @unchecked Sendable {
               read -r n < "$f"
               printf '"%s","%s","Console","1","0 K"\r\n' "$n" "$(basename "$f")"
             done
+            if [ $fake = 1 ]; then printf '"steam.exe","7","Console","1","0 K"\r\n'; fi
             printf '"tasklist.exe","99","Console","1","0 K"\r\n'
             exit 0 ;;
           *SteamSetup.exe)
@@ -257,6 +281,7 @@ final class SteamEnv: @unchecked Sendable {
               read -r n < "$f"
               if [ "$n" = steam.exe ]; then touch "$S/front"; exit 0; fi
             done
+            if [ -f "$S/stuck-launcher" ]; then sh "$S/steam.sh"; echo $$ > "$S/stuck-pid"; exec sleep 45; fi
             exec sh "$S/steam.sh" ;;
         esac
         exit 0
@@ -288,6 +313,14 @@ final class SteamEnv: @unchecked Sendable {
               kill -9 "$(basename "$f")" 2>/dev/null
               rm -f "$f"
             done
+            if [ -f "$S/k-link-check" ]; then
+              ln -s / "$WINEPREFIX/dosdevices/d:"; sleep 1
+              if [ -L "$WINEPREFIX/dosdevices/d:" ]; then touch "$S/link-survived"; fi
+            fi
+            if [ -f "$S/k-starts-steam" ]; then
+              rm -f "$S/k-starts-steam"
+              ( sh "$S/steam.sh" ) </dev/null >/dev/null 2>&1 &
+            fi
             exit $any ;;
         esac
         exit 0
@@ -307,6 +340,11 @@ final class SteamEnv: @unchecked Sendable {
     if [ -f "$S/links-drive" ]; then
       if ln -s / "$WINEPREFIX/dosdevices/d:" 2>/dev/null; then touch "$S/link-made"; fi
     fi
+    if [ -f "$S/links-drive-watch" ]; then
+      ln -s / "$WINEPREFIX/dosdevices/d:" 2>/dev/null
+      sleep 1
+      if [ -L "$WINEPREFIX/dosdevices/d:" ]; then touch "$S/link-survived"; fi
+    fi
     if [ -f "$S/locks-drive" ]; then
       while :; do
         ln -s / "$WINEPREFIX/dosdevices/d:" 2>/dev/null
@@ -317,9 +355,9 @@ final class SteamEnv: @unchecked Sendable {
     fi
     if [ ! -f "$w/steamwebhelper.exe" ] && [ -f "$S/downloads-webhelper" ]; then
       mkdir -p "$w"
-      head -c 1000 /dev/zero | tr '\\0' 'O' > "$w/steamwebhelper.exe"
+      head -c 1000 "$S/original.exe" > "$w/steamwebhelper.exe"
       sleep 0.3
-      head -c 4000 /dev/zero | tr '\\0' 'O' > "$w/steamwebhelper.exe"
+      cp "$S/original.exe" "$w/steamwebhelper.exe"
     fi
     if [ -f "$S/restart-overlap" ]; then
       rm -f "$S/restart-overlap"; sleep 0.3; touch "$S/restarted"
