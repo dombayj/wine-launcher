@@ -34,6 +34,16 @@ public struct SteamTimings: Sendable {
     public var fixCheckInterval: Duration = .seconds(30)
     /// How long close and force quit wait for a Steam that this app has just started to show up.
     public var startVisibleWait: Duration = .seconds(30)
+    /// The least time a `tasklist` reading gets, also near the end of a close, because Wine needs a few
+    /// seconds to start it. Never more than `commandTimeout`.
+    public var tasklistMinimum: Duration = .seconds(15)
+    /// Once the bottle's programs have finished: how long the `steam.exe` that this app started for the
+    /// first update may take to end by itself before it is cancelled.
+    public var launcherEndWait: Duration = .seconds(10)
+    /// A session's pause before it asks Wine again after Wine's `wineserver -w` failed, and the longer
+    /// pause after 30 failures in a row.
+    public var failureRetry: Duration = .seconds(1)
+    public var slowFailureRetry: Duration = .seconds(5)
 
     public init() {}
 }
@@ -246,9 +256,9 @@ public final class SteamStore: @unchecked Sendable {
             try Self.removeMarker(bottle)   // the very last step
             return SteamSetupResult(bottle: bottle, logFile: try logs.main().url)
         } catch {
-            watcher?.cancel()
-            _ = await watcher?.value
-            throw await cleanUp(after: error, created: created)
+            // The watcher runs until the bottle's programs are confirmed finished, and is stopped only
+            // just before the bottle is deleted.
+            throw await cleanUp(after: error, created: created, watcher: watcher, problems: problems)
         }
     }
 
@@ -353,24 +363,44 @@ public final class SteamStore: @unchecked Sendable {
 
     /// Removes what this setup created, in a task the caller's cancellation cannot reach. Returns
     /// the error to throw: the original one, or one that also says the clean-up failed.
-    private func cleanUp(after original: Error, created: CreatedBottle) async -> Error {
-        guard let bottle = created.bottle else { return original }
+    private func cleanUp(after original: Error, created: CreatedBottle,
+                         watcher: Task<WineError?, Never>?, problems: DriveProblems) async -> Error {
+        guard let bottle = created.bottle else {
+            watcher?.cancel()
+            _ = await watcher?.value
+            return original
+        }
         let problem: String? = await Task.detached { [self] () -> String? in
+            var mayStillRun = true
+            func stopWatching() async {
+                if mayStillRun {
+                    // Programs may still run in a bottle that stays: a session keeps its drives safe.
+                    _ = try? startSession(bottle, takeOver: true, problems: problems, watch: nil)
+                }
+                watcher?.cancel()
+                _ = await watcher?.value
+            }
             do {
                 _ = try await runner.stop(bottle, timeout: timings.stopWait)
                 switch try await runner.waitForExit(of: bottle, timeout: timings.stopWait) {
-                case .finished(exitStatus: 0): break
-                default: return "its programs did not finish, so it was left where it is."
+                case .finished(exitStatus: 0): mayStillRun = false
+                default:
+                    await stopWatching()
+                    return "its programs did not finish, so it was left where it is."
                 }
                 guard SteamPaths.isMarkedUnfinished(bottle) else {
+                    await stopWatching()
                     return "it has no mark of an unfinished setup, so it was left where it is."
                 }
                 if SteamTraces.scan(bottle).hasGamesOrSaves {
+                    await stopWatching()
                     return "it holds games or saved data, so it was left where it is."
                 }
+                await stopWatching()   // the bottle is going away: nothing left to watch
                 try bottles.delete(bottle)
                 return nil
             } catch {
+                await stopWatching()
                 return Self.describe(error)
             }
         }.value
@@ -394,6 +424,9 @@ public final class SteamStore: @unchecked Sendable {
     /// bottle's own Wine server. A reading counts only if it lists `tasklist.exe` itself; anything else
     /// is `cannotCheckSteam` and its log is kept. The log of a good reading is deleted at once, so that
     /// these readings do not push other logs out.
+    ///
+    /// Throws `TasklistTimedOut` if it did not answer within `limit`; callers that are not waiting for a
+    /// deadline turn that into `cannotCheckSteam`.
     static func readProcesses(runner: WineRunner, bottle: Bottle, limit: Duration,
                               problems: DriveProblems) async throws -> [String] {
         let logs = WineLogs(folder: runner.logsFolder.appendingPathComponent("tasklist", isDirectory: true),
@@ -409,16 +442,19 @@ public final class SteamStore: @unchecked Sendable {
             result = try await runner.run(["tasklist", "/fo", "csv", "/nh"], in: bottle, timeout: limit, log: log,
                                           onDriveLinkProblem: problems.handler)
         } catch WineError.runTimedOut {
-            throw SteamError.cannotCheckSteam(logFile: log.url)
+            throw TasklistTimedOut(logFile: log.url)
         }
         problems.note(result)
+        // A program name that is not valid UTF-8 must not make the whole reading useless.
         guard result.exitStatus == 0, !result.endedBySignal,
-              let text = try? String(contentsOf: log.url, encoding: .utf8),
-              let names = parseTasklist(text)
+              let data = try? Data(contentsOf: log.url),
+              let names = parseTasklist(String(decoding: data, as: UTF8.self))
         else { throw SteamError.cannotCheckSteam(logFile: log.url) }
         keep = false
         return names
     }
+
+    struct TasklistTimedOut: Error { let logFile: URL }
 
     /// The image names (lowercased) from `tasklist /fo csv /nh` output (CRLF line ends, Wine's own messages
     /// mixed in), or nil if `tasklist.exe` itself is not listed, which a real reading always does.
@@ -435,9 +471,13 @@ public final class SteamStore: @unchecked Sendable {
     private func steamIsRunning(_ bottle: Bottle, problems: DriveProblems, probeBusy: Bool,
                                 limit: Duration? = nil) async throws -> Bool {
         if probeBusy, !(try await isBusy(bottle)) { return false }
-        let names = try await Self.readProcesses(runner: runner, bottle: bottle,
-                                                 limit: limit ?? timings.commandTimeout, problems: problems)
-        return names.contains("steam.exe")
+        do {
+            let names = try await Self.readProcesses(runner: runner, bottle: bottle,
+                                                     limit: limit ?? timings.commandTimeout, problems: problems)
+            return names.contains("steam.exe")
+        } catch let timeout as TasklistTimedOut {
+            throw SteamError.cannotCheckSteam(logFile: timeout.logFile)
+        }
     }
 
     private func requestShutdown(_ bottle: Bottle, logs: OperationLogs, limit: Duration,
@@ -452,20 +492,27 @@ public final class SteamStore: @unchecked Sendable {
         }
     }
 
-    private func confirmNothingLeft(_ bottle: Bottle) async throws {
-        switch try await runner.waitForExit(of: bottle, timeout: timings.stopWait) {
-        case .finished(exitStatus: 0): return
-        case .timedOut: throw SteamError.stillRunningAfterStop
-        case .finished(let status): throw WineError.wineserverFailed("it exited with status \(status).")
-        case .endedBySignal(let signal): throw WineError.wineserverFailed("it was ended by signal \(signal).")
-        }
-    }
-
+    /// Stops everything and confirms that nothing is left. A Steam that starts between the stop and the
+    /// confirmation (a start that was on its way) is stopped by another round; there are at most three,
+    /// all within `stopWait`.
     @discardableResult
     private func stopAndConfirm(_ bottle: Bottle) async throws -> WineStopResult {
-        let result = try await runner.stop(bottle, timeout: timings.stopWait)
-        try await confirmNothingLeft(bottle)
-        return result
+        let clock = SuspendingClock()
+        let deadline = clock.now + timings.stopWait
+        func left() -> Duration { max(.milliseconds(100), clock.now.duration(to: deadline)) }
+        var outcome: WineStopResult?
+        for round in 1...3 {
+            let result = try await runner.stop(bottle, timeout: left())
+            if outcome == nil || result == .stopped { outcome = result }
+            let wait = round == 3 ? left() : min(left(), timings.stopWait / 3)
+            switch try await runner.waitForExit(of: bottle, timeout: wait) {
+            case .finished(exitStatus: 0): return outcome ?? result
+            case .timedOut: if round == 3 || clock.now >= deadline { throw SteamError.stillRunningAfterStop }
+            case .finished(let status): throw WineError.wineserverFailed("it exited with status \(status).")
+            case .endedBySignal(let signal): throw WineError.wineserverFailed("it was ended by signal \(signal).")
+            }
+        }
+        throw SteamError.stillRunningAfterStop
     }
 
     // MARK: - Close
@@ -494,8 +541,10 @@ public final class SteamStore: @unchecked Sendable {
             let logs = OperationLogs(runner)
             defer { logs.finish() }
             let session = liveSession()
+            // With no session, the drives of whatever runs are watched by a session made for it.
             return try await closeSequence(bottle, logs: logs, timeout: timeout, mayForce: false,
-                                           probeBusy: session == nil, problems: problems, pending: session)
+                                           probeBusy: session == nil, problems: problems, pending: session,
+                                           protectDrives: true)
         }
     }
 
@@ -520,6 +569,7 @@ public final class SteamStore: @unchecked Sendable {
                     try await Self.pause(.milliseconds(500))
                     if session.startsPending, session.startsLaunched { try await stopAndConfirm(bottle) }
                 }
+                session.endRequested.set()   // confirmed: a session that Wine cannot answer may end now
             }
             return result
         }
@@ -535,8 +585,10 @@ public final class SteamStore: @unchecked Sendable {
         while clock.now < deadline {
             if !session.startsPending { return true }
             if session.startsLaunched {
+                // Never longer than the time that is left, so a slow `tasklist` cannot hold things up.
+                let limit = max(.seconds(1), min(timings.commandTimeout, clock.now.duration(to: deadline)))
                 if let names = try? await Self.readProcesses(runner: runner, bottle: bottle,
-                                                              limit: timings.commandTimeout, problems: problems),
+                                                              limit: limit, problems: problems),
                    names.contains("steam.exe") { return true }
             }
             try await Self.pause(.milliseconds(100))
@@ -546,15 +598,37 @@ public final class SteamStore: @unchecked Sendable {
 
     private func closeSequence(_ bottle: Bottle, logs: OperationLogs, timeout: Duration, mayForce: Bool,
                                probeBusy: Bool, problems: DriveProblems,
-                               pending: SteamSession?) async throws -> SteamCloseResult {
+                               pending: SteamSession?, protectDrives: Bool = false) async throws -> SteamCloseResult {
         let clock = SuspendingClock()
         let deadline = clock.now + timeout
         func left() -> Duration { max(.zero, clock.now.duration(to: deadline)) }
-        func limit() -> Duration { max(.seconds(1), min(timings.commandTimeout, left())) }
+        // `tasklist` gets a sensible time even near the deadline: Wine needs seconds to start it.
+        func limit() -> Duration { min(timings.commandTimeout, max(timings.tasklistMinimum, left())) }
 
-        if probeBusy, !(try await isBusy(bottle, limit: max(.seconds(1), min(timings.busyProbe, left())))) {
-            return .nothingWasRunning
+        var pending = pending
+        // With no session and no setup watching, the drives are watched from the start, also while it is
+        // looked at whether anything runs.
+        var probeWatcher = (protectDrives && pending == nil) ? DriveLinkWatcher.start(bottle, onProblem: problems.handler) : nil
+        func endProbeWatch() async {
+            probeWatcher?.cancel()
+            _ = await probeWatcher?.value
+            probeWatcher = nil
         }
+        do {
+            if probeBusy, !(try await isBusy(bottle, limit: max(.seconds(1), min(timings.busyProbe, left())))) {
+                await endProbeWatch()
+                return .nothingWasRunning
+            }
+            if protectDrives, pending == nil {
+                // Programs run and no session watches them: a session watches the drives from now until
+                // they end, also after this returns.
+                pending = try startSession(bottle, takeOver: true, problems: problems, watch: nil)
+            }
+        } catch {
+            await endProbeWatch()
+            throw error
+        }
+        await endProbeWatch()
         var requested: SuspendingClock.Instant?
         var sawSteam = false
         do {
@@ -583,16 +657,27 @@ public final class SteamStore: @unchecked Sendable {
                            pending: SteamSession?, requested: inout SuspendingClock.Instant?, sawSteam: inout Bool,
                            left: () -> Duration, limit: () -> Duration) async throws -> SteamCloseResult {
         let clock = SuspendingClock()
+        /// The programs now, or nil if `tasklist` did not answer and the time is up: that is not a
+        /// failure to check but the end of the wait.
+        func read() async throws -> [String]? {
+            do {
+                return try await Self.readProcesses(runner: runner, bottle: bottle, limit: limit(), problems: problems)
+            } catch let timeout as TasklistTimedOut {
+                if left() <= .zero { return nil }
+                throw SteamError.cannotCheckSteam(logFile: timeout.logFile)
+            }
+        }
         while true {
             // 1. Steam itself.
-            var names = try await Self.readProcesses(runner: runner, bottle: bottle, limit: limit(), problems: problems)
+            guard var names = try await read() else { return try await giveUp(bottle, mayForce: mayForce) }
             if !names.contains("steam.exe"), let pending, pending.startsPending {
                 // Started a moment ago by this app: wait for it to show up, or it would start after we are done.
                 if !(try await waitForPendingStart(pending, bottle: bottle, within: min(timings.startVisibleWait, left()),
                                                    problems: problems)) {
                     return try await giveUp(bottle, mayForce: mayForce)
                 }
-                names = try await Self.readProcesses(runner: runner, bottle: bottle, limit: limit(), problems: problems)
+                guard let again = try await read() else { return try await giveUp(bottle, mayForce: mayForce) }
+                names = again
                 requested = nil   // one that shows up now has not been asked yet
             }
             if names.contains("steam.exe") {
@@ -608,7 +693,7 @@ public final class SteamStore: @unchecked Sendable {
             if sawSteam {
                 // Gone. Steam restarts itself after updates, so it must stay gone for a moment.
                 try await Self.pause(timings.restartGap)
-                let again = try await Self.readProcesses(runner: runner, bottle: bottle, limit: limit(), problems: problems)
+                guard let again = try await read() else { return try await giveUp(bottle, mayForce: mayForce) }
                 if again.contains("steam.exe") { requested = nil; continue }   // restarted: ask again
             }
             // 2. The rest of the bottle.
@@ -616,9 +701,9 @@ public final class SteamStore: @unchecked Sendable {
             case .finished(exitStatus: 0):
                 return .closed(remainingProgramsStopped: false)
             case .timedOut:
-                let left = try await Self.readProcesses(runner: runner, bottle: bottle, limit: limit(), problems: problems)
-                if left.contains("steam.exe") { continue }   // it came back
-                let matters = Set(left.filter { !Self.wineBackground.contains($0) && !Self.steamHelpers.contains($0) })
+                guard let rest = try await read() else { return try await giveUp(bottle, mayForce: mayForce) }
+                if rest.contains("steam.exe") { continue }   // it came back
+                let matters = Set(rest.filter { !Self.wineBackground.contains($0) && !Self.steamHelpers.contains($0) })
                 if !matters.isEmpty && !mayForce { return .programsStillRunning(matters.sorted()) }
                 try await stopAndConfirm(bottle)
                 return .closed(remainingProgramsStopped: true)
@@ -658,7 +743,7 @@ public final class SteamStore: @unchecked Sendable {
             switch plan {
             case .upToDate, .leaveToSteam:
                 return
-            case .removeBackup, .restoreBackup:
+            case .restoreBackup:
                 try fix.perform(plan)
             case .needsFirstStart(let remove):
                 if !remove.isEmpty {
@@ -690,8 +775,12 @@ public final class SteamStore: @unchecked Sendable {
     /// The update has finished when the downloaded file exists and the signature of its folder, Steam's own
     /// folder and `package` (without `*.log` files) has not changed for `quietPeriod`; or when Steam has
     /// ended by itself with the file there. Gives up when nothing changes for `noProgressLimit`.
-    /// Only a setup, which made the bottle, may stop a Steam that will not close; nothing is stopped
-    /// without asking in any other bottle, except the Steam this call started itself if it is cancelled.
+    ///
+    /// Only a setup (`context.mayForce`), which made the bottle, may stop the whole bottle, or cancel the
+    /// Steam it started, when this fails or is cancelled. In any other bottle nothing is stopped and
+    /// nothing is cancelled, because games that the user started may run there: the programs are left
+    /// running, a session keeps their drive links removed, and a failure becomes `programsLeftRunning` so
+    /// that the screen can ask. A `close` or `forceQuit` then ends them in the usual way.
     private func firstStart(_ bottle: Bottle, fix: SteamWebHelperFix, logs: OperationLogs,
                             report: SteamProgressHandler, context: FixContext) async throws {
         report(.updating)
@@ -707,7 +796,7 @@ public final class SteamStore: @unchecked Sendable {
                 let log = try logs.main()
                 let runner = self.runner
                 // Not a child of the caller: cancelling the caller must not kill Steam in the middle of its
-                // update by accident. It is kept, cancelled and waited for on every way out.
+                // update by accident. It is cancelled only by a setup that failed.
                 startTask = Task {
                     if let result = try? await runner.run([SteamPaths.windowsSteamExe], in: bottle, timeout: nil,
                                                           log: log, onDriveLinkProblem: problems.handler) {
@@ -740,22 +829,57 @@ public final class SteamStore: @unchecked Sendable {
             case .stillRunning, .programsStillRunning: throw SteamError.steamWouldNotClose
             default: break
             }
-            await startTask?.value
+            // Wine's server has confirmed that the bottle is finished. The launcher process should be gone;
+            // if it is stuck, it is cancelled after a limited wait instead of holding everything up.
+            await settleLauncher(startTask, ended: launcherEnded, wait: timings.launcherEndWait)
         } catch {
-            startTask?.cancel()   // ends the Steam this call started
-            if weStarted || context.mayForce {
+            if context.mayForce {
+                startTask?.cancel()   // ends the Steam this call started
                 await Task.detached { [self] in
                     _ = try? await runner.stop(bottle, timeout: timings.stopWait)
                     _ = try? await runner.waitForExit(of: bottle, timeout: timings.stopWait)
                 }.value
+                await settleLauncher(startTask, ended: launcherEnded, wait: .zero)
+                watcher.cancel()
+                _ = await watcher.value
+                throw error
             }
-            await startTask?.value
+            // An existing bottle: leave everything running. A session keeps the drives safe from now on.
+            // After a cancellation (a close is waiting) nothing is looked at: a session is made at once, and
+            // ends by itself if nothing runs.
+            let cancelled = error is CancellationError
+            let stillRuns = cancelled ? true : await Task.detached { [self] () -> Bool in
+                (try? await isBusy(bottle)) ?? true
+            }.value
+            if stillRuns, !context.sessionLive {
+                _ = try? startSession(bottle, takeOver: true, problems: problems, watch: nil)
+            }
             watcher.cancel()
             _ = await watcher.value
+            if stillRuns, !cancelled {
+                throw SteamError.programsLeftRunning(original: Self.describe(error))
+            }
             throw error
         }
         watcher.cancel()
         if let problem = await watcher.value { problems.handler(problem) }
+    }
+
+    /// After the bottle has finished: gives the launcher process `wait` to end by itself, then cancels it
+    /// (which ends only that one process) and waits for that, a limited time. Runs apart from the caller,
+    /// so that the caller's own cancellation cannot cut it short.
+    private func settleLauncher(_ task: Task<Void, Never>?, ended: Flag, wait: Duration) async {
+        guard let task else { return }
+        let clock = SuspendingClock()
+        await Task.detached { [runner] in
+            let first = clock.now + wait
+            while !ended.isSet, clock.now < first { try? await Task.sleep(for: .milliseconds(25)) }
+            guard !ended.isSet else { return }
+            task.cancel()
+            // Ending a process takes at most the runner's grace and give-up times.
+            let last = clock.now + runner.terminationGrace + runner.giveUpAfter + .seconds(1)
+            while !ended.isSet, clock.now < last { try? await Task.sleep(for: .milliseconds(25)) }
+        }.value
     }
 
     // MARK: - Open
@@ -864,7 +988,7 @@ public final class SteamStore: @unchecked Sendable {
                         guard now != stamp else { continue }
                         stamp = now
                         switch try? watch.fix.plan() {
-                        case .upToDate?, .removeBackup?, nil: continue
+                        case .upToDate?, nil: continue
                         default: outdated(); return
                         }
                     }
@@ -890,18 +1014,36 @@ public final class SteamStore: @unchecked Sendable {
                 if problem != nil || exitStatus != 0 {
                     quick = true
                 } else {
+                    // The drives stay watched while looking whether Steam is still there.
+                    let watcher = DriveLinkWatcher.start(bottle, onProblem: problems.handler)
                     try? await Self.pause(timings.restartGap)   // Steam may restart itself
                     let names = try? await Self.readProcesses(runner: runner, bottle: bottle,
                                                               limit: timings.commandTimeout, problems: problems)
                     quick = !(names?.contains("steam.exe") ?? false)
+                    watcher.cancel()
+                    _ = await watcher.value
                 }
             }
             // The first process ending is not the end: Steam restarts itself after updates. Watch the
             // drives until the bottle's Wine server has finished, then look again after `restartGap`.
             // A failure of Wine's own commands does not end this: it is tried again until Wine is
-            // confirmed finished.
+            // confirmed finished, after 30 failures more slowly (Wine may still run, so the protection
+            // goes on). Only a confirmed force quit, or a bottle that is gone, ends it otherwise.
             var failures = 0
             var lastEnd = clock.now
+            func retryPause() async {
+                let wait = failures > 30 ? timings.slowFailureRetry : timings.failureRetry
+                let watcher = DriveLinkWatcher.start(bottle, onProblem: problems.handler)
+                let until = clock.now + wait
+                while clock.now < until, !session.endRequested.isSet {
+                    try? await Self.pause(min(.milliseconds(50), max(.milliseconds(1), clock.now.duration(to: until))))
+                }
+                watcher.cancel()
+                _ = await watcher.value
+            }
+            func cannotGoOn() -> Bool {
+                session.endRequested.isSet || lstatMode(bottle.url.standardizedFileURL.path) == nil
+            }
             loop: while true {
                 do {
                     try await runner.keepDrivesSecure(in: bottle, onProblem: problems.handler)
@@ -910,11 +1052,8 @@ public final class SteamStore: @unchecked Sendable {
                 } catch {
                     problem = problem ?? error.localizedDescription
                     failures += 1
-                    if failures > 30 { break loop }
-                    let watcher = DriveLinkWatcher.start(bottle, onProblem: problems.handler)
-                    try? await Self.pause(.seconds(1))
-                    watcher.cancel()
-                    _ = await watcher.value
+                    if cannotGoOn() { break loop }
+                    await retryPause()
                     continue loop
                 }
                 lastEnd = clock.now
@@ -931,11 +1070,15 @@ public final class SteamStore: @unchecked Sendable {
                     failures = 0
                 default:
                     failures += 1
-                    if failures > 30 { break loop }
-                    try? await Self.pause(.seconds(1))
+                    if cannotGoOn() { break loop }
+                    await retryPause()
                 }
             }
             noticeTask?.cancel()
+            if let watch, !takeOver, !quick, exitStatus == 0, problem == nil, !session.endRequested.isSet {
+                // Steam ran with the fix in place and closed by itself: the previous original can go.
+                try? watch.fix.confirmWorks()
+            }
             let duration = started.duration(to: lastEnd)
             log.finish()
             session.markFinished()

@@ -27,15 +27,19 @@ public struct SteamKnownHelper: Equatable, Sendable {
 /// Steam file and kept, so what counts as ours must never be too narrow.
 /// Files that cannot be read are an error, never "not ours".
 ///
+/// A file counts as Steam's original only if it is a complete Windows program (`isValidProgram`): a
+/// truncated or zero-filled download is never taken for one, and never replaces a good original.
+///
 /// Every change is a write to a temporary file in the same folder, then
 /// renames. Nothing is ever renamed over an existing `steamwebhelper_real.exe`:
-/// it is first moved to a backup name, and the backup is removed only after
-/// the new state was checked. The steps, in order:
+/// a good one is first moved to a backup name. The backup is the previous original; it is kept after
+/// the new state was checked, and removed only by `confirmWorks()`, which the caller uses once Steam
+/// has run successfully with the new files. The steps, in order:
 /// 1. write the padded helper to the temporary file,
-/// 2. move an existing `steamwebhelper_real.exe` to the backup name,
+/// 2. move an existing good `steamwebhelper_real.exe` to the backup name (a damaged or our own one is removed),
 /// 3. rename `steamwebhelper.exe` (a new original) to `steamwebhelper_real.exe`,
 /// 4. rename the temporary file to `steamwebhelper.exe`,
-/// 5. check, then remove the backup.
+/// 5. check.
 /// Stopping after any step is repaired by running the check again, and a
 /// working original always exists under one of the three names.
 ///
@@ -45,16 +49,14 @@ struct SteamWebHelperFix {
 
     enum Plan: Equatable {
         case upToDate
-        /// Everything is right except an old backup that can go.
-        case removeBackup
-        /// `steamwebhelper_real.exe` is missing or ours, and the backup holds the original.
+        /// `steamwebhelper_real.exe` is missing, ours or damaged, and the backup holds the original.
         case restoreBackup(size: Int64)
         /// No original anywhere. `remove` lists our own helper files that are in the way.
         case needsFirstStart(remove: [String])
         /// `moveOriginal`: the file in place is a new original that must be kept first.
         /// `repair`: an earlier fix existed (so this is not the first time).
         case install(size: Int64, moveOriginal: Bool, repair: Bool)
-        /// `steamwebhelper.exe` is empty or too small but a good original exists: Steam repairs
+        /// `steamwebhelper.exe` is empty, too small or not a complete program but a good original exists: Steam repairs
         /// the file when it starts, and the check is made again afterwards.
         case leaveToSteam
     }
@@ -84,7 +86,31 @@ struct SteamWebHelperFix {
 
     /// True if `helper` may be used as ours: it has the marker, or is a known helper.
     static func isAcceptableHelper(_ data: Data, known: [SteamKnownHelper]) -> Bool {
-        isOurs([UInt8](data), known: known) || data.range(of: marker) != nil
+        isOurs([UInt8](data), known: known)   // the same test as for the files in the bottle
+    }
+
+    /// True if `data` is a complete Windows program: `MZ`, a `PE` signature, a section table and all
+    /// section data inside the file. Every read is checked against the length.
+    static func isValidProgram(_ data: [UInt8]) -> Bool {
+        func u16(_ at: Int) -> Int? { at >= 0 && at + 2 <= data.count ? Int(data[at]) | Int(data[at + 1]) << 8 : nil }
+        func u32(_ at: Int) -> Int? {
+            guard at >= 0, at + 4 <= data.count else { return nil }
+            return Int(data[at]) | Int(data[at + 1]) << 8 | Int(data[at + 2]) << 16 | Int(data[at + 3]) << 24
+        }
+        guard data.count >= 64, data[0] == 0x4D, data[1] == 0x5A,
+              let peOffset = u32(0x3C), peOffset >= 64,
+              let signature = u32(peOffset), signature == 0x0000_4550,
+              let sections = u16(peOffset + 6), sections > 0,
+              let optionalSize = u16(peOffset + 20)
+        else { return false }
+        let table = peOffset + 24 + optionalSize
+        guard table + sections * 40 <= data.count else { return false }
+        for index in 0..<sections {
+            let entry = table + index * 40
+            guard let rawSize = u32(entry + 16), let rawPointer = u32(entry + 20) else { return false }
+            if rawSize > 0, rawPointer + rawSize > data.count { return false }
+        }
+        return true
     }
 
     // MARK: Reading
@@ -148,33 +174,44 @@ struct SteamWebHelperFix {
         let needed = Int64(helper.count)
         let targetOurs = target.map { Self.isOurs($0, known: known) } ?? false
         let realOurs = real.map { Self.isOurs($0, known: known) } ?? false
-        let goodReal = real != nil && !realOurs
-        let goodBackup = backup.map { !Self.isOurs($0, known: known) && Int64($0.count) >= needed } ?? false
+        func usable(_ data: [UInt8]?) -> Bool {
+            data.map { !Self.isOurs($0, known: known) && Int64($0.count) >= needed && Self.isValidProgram($0) } ?? false
+        }
+        let goodReal = usable(real), goodBackup = usable(backup)
 
         if let target, !targetOurs {
-            // Steam's own file is in place: keep it as the original.
             let size = Int64(target.count)
-            if size < needed {
-                if goodReal { return .leaveToSteam }
-                throw SteamError.webHelperTooSmall(found: size, needed: needed)
+            if size < needed || !Self.isValidProgram(target) {
+                // Not (yet) a whole program: never keep it as the original.
+                if goodReal || goodBackup { return .leaveToSteam }
+                if size < needed { throw SteamError.webHelperTooSmall(found: size, needed: needed) }
+                throw SteamError.webHelperFailed("\(Self.targetName) is not a complete Windows program and no good original is kept.")
             }
+            // Steam's own file is in place: keep it as the original.
             return .install(size: size, moveOriginal: true, repair: real != nil || backup != nil)
         }
         if goodReal, let real {
-            guard Int64(real.count) >= needed else {
-                throw SteamError.webHelperTooSmall(found: Int64(real.count), needed: needed)
-            }
-            if let target, target.count == real.count, isCurrent(target) {
-                return backup == nil ? .upToDate : .removeBackup
-            }
+            if let target, target.count == real.count, isCurrent(target) { return .upToDate }   // a kept backup stays
             // Missing, wrong size, or an older helper of ours: only the helper is written again.
             return .install(size: Int64(real.count), moveOriginal: false, repair: true)
         }
         if goodBackup, let backup { return .restoreBackup(size: Int64(backup.count)) }
+        if let real, !realOurs {
+            if Int64(real.count) < needed { throw SteamError.webHelperTooSmall(found: Int64(real.count), needed: needed) }
+            throw SteamError.webHelperFailed("\(Self.realName) is not a complete Windows program and no good original is kept.")
+        }
         var ours: [String] = []
         if targetOurs { ours.append(Self.targetName) }
         if realOurs { ours.append(Self.realName) }
         return .needsFirstStart(remove: ours)
+    }
+
+    /// Steam has run successfully with the files as they are: the previous original, kept as a backup
+    /// since the last update, is no longer needed. Does nothing if the files are not right or there is none.
+    func confirmWorks() throws {
+        guard case .upToDate = try plan(), try size(Self.backupName) != nil else { return }
+        try remove(Self.backupName)
+        try afterStep?(.backupRemoved)
     }
 
     // MARK: Perform
@@ -193,11 +230,8 @@ struct SteamWebHelperFix {
         switch plan {
         case .upToDate, .leaveToSteam:
             return
-        case .removeBackup:
-            try remove(Self.backupName)
-            try afterStep?(.backupRemoved)
         case .restoreBackup:
-            if try size(Self.realName) != nil { try remove(Self.realName) }   // ours, so nothing is lost
+            if try size(Self.realName) != nil { try remove(Self.realName) }   // ours or damaged: the backup is good
             try rename(Self.backupName, Self.realName)
             try afterStep?(.backupRestored)
         case .needsFirstStart(let remove):
@@ -207,22 +241,22 @@ struct SteamWebHelperFix {
             try writeHelper(size: size)
             try afterStep?(.helperWritten)
             if moveOriginal {
-                if try self.size(Self.realName) != nil {
-                    if try self.size(Self.backupName) != nil { try remove(Self.backupName) }
-                    try rename(Self.realName, Self.backupName)
-                    try afterStep?(.backupMade)
+                if let real = try bytes(Self.realName) {
+                    if !Self.isOurs(real, known: known), Self.isValidProgram(real) {
+                        // The previous original: kept until Steam has run with the new one.
+                        if try self.size(Self.backupName) != nil { try remove(Self.backupName) }
+                        try rename(Self.realName, Self.backupName)
+                        try afterStep?(.backupMade)
+                    } else {
+                        try remove(Self.realName)   // ours or damaged: nothing worth keeping
+                    }
                 }
                 try rename(Self.targetName, Self.realName)
                 try afterStep?(.originalKept)
             }
             try rename(Self.temporaryName, Self.targetName)
             try afterStep?(.helperPlaced)
-            switch try self.plan() {
-            case .upToDate: break
-            case .removeBackup:
-                try remove(Self.backupName)
-                try afterStep?(.backupRemoved)
-            default:
+            guard case .upToDate = try self.plan() else {
                 throw SteamError.webHelperFailed("the files were not as expected afterwards.")
             }
         }
@@ -273,10 +307,11 @@ struct SteamWebHelperFix {
 
     // MARK: Steam's first update, and updates while Steam runs
 
-    /// True if the file Steam downloads exists (and is big enough to be real).
+    /// True if the file Steam downloads exists and is a complete Windows program at least as big as our helper.
     func downloadedFileExists() -> Bool {
-        guard let size = try? size(Self.targetName) else { return false }
-        return size >= Int64(helper.count)
+        guard let size = try? size(Self.targetName), size >= Int64(helper.count),
+              let data = try? bytes(Self.targetName) else { return false }
+        return Self.isValidProgram(data)
     }
 
     /// Size, change time and file number of the file in place: cheap to compare.

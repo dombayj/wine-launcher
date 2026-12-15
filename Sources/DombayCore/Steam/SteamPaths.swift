@@ -65,7 +65,10 @@ struct SteamTraces {
     var steamapps: [String] = []
     var userdata: [String] = []
 
-    var hasAny: Bool { steamExe || !steamapps.isEmpty || !userdata.isEmpty }
+    var hasAny: Bool { steamExe || !steamapps.isEmpty || !userdata.isEmpty || unreadable }
+
+    /// A folder below `drive_c` could not be looked into, so games or saves may be in it.
+    var unreadable = false
 
     /// Saves or other files of the user in the Windows user folders (never looked into more than needed).
     var userFolderData = false
@@ -73,12 +76,17 @@ struct SteamTraces {
     /// Games: a `steamapps` folder with an app manifest or something in `common`. Saves: something in
     /// `userdata`, or files in the user folders (see `userFoldersHoldData`).
     var hasGamesOrSaves: Bool {
-        let saves = userdata.contains { !((try? FileManager.default.contentsOfDirectory(atPath: $0)) ?? []).isEmpty }
-        return saves || userFolderData || steamapps.contains { folder in
-            let names = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+        // A folder that cannot be read counts as holding data.
+        func isEmpty(_ path: String) -> Bool {
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: path) else { return false }
+            return names.isEmpty
+        }
+        if unreadable || userFolderData || userdata.contains(where: { !isEmpty($0) }) { return true }
+        return steamapps.contains { folder in
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder) else { return true }
             if names.contains(where: { $0.lowercased().hasPrefix("appmanifest_") }) { return true }
             guard let common = names.first(where: { $0.lowercased() == "common" }) else { return false }
-            return !((try? FileManager.default.contentsOfDirectory(atPath: folder + "/" + common)) ?? []).isEmpty
+            return !isEmpty(folder + "/" + common)
         }
     }
 
@@ -123,7 +131,11 @@ struct SteamTraces {
     static func scan(_ bottle: Bottle, maxDepth: Int = 4) -> SteamTraces {
         var traces = SteamTraces()
         func walk(_ path: String, depth: Int) {
-            for name in (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? [] {
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: path) else {
+                if lstatMode(path) != nil { traces.unreadable = true }   // there, but cannot be looked into
+                return
+            }
+            for name in names {
                 let full = path + "/" + name
                 guard let mode = lstatMode(full) else { continue }
                 let lower = name.lowercased()

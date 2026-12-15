@@ -139,7 +139,8 @@ import Testing
     /// Stops after each step of a fix in turn. At every point one working original exists, and
     /// running the check again always ends in the right state.
     private func interruptEveryStep(steps: [SteamFixStep], first: (SteamEnv) -> (webhelper: Data?, real: Data?),
-                                    expectOriginal: (SteamEnv) -> Data, size: Int64) throws {
+                                    expectOriginal: (SteamEnv) -> Data, size: Int64,
+                                    keptBackup: ((SteamEnv) -> Data)? = nil) throws {
         for step in steps {
             let env = try SteamEnv()
             let initial = first(env)
@@ -157,7 +158,8 @@ import Testing
             #expect(env.read(b, "steamwebhelper.exe") == env.padded(Int(size)), "after \(step)")
             #expect(try again.plan() == .upToDate)
             #expect(!env.box.exists(env.webHelperFolder(b).appendingPathComponent("steamwebhelper.exe.dombay-new")))
-            #expect(!env.box.exists(env.webHelperFolder(b).appendingPathComponent("steamwebhelper_real.exe.dombay-old")))
+            // The previous original stays until Steam has run with the new files.
+            #expect(env.read(b, "steamwebhelper_real.exe.dombay-old") == keptBackup?(env), "after \(step)")
         }
     }
 
@@ -166,8 +168,9 @@ import Testing
     }
 
     @Test func stoppingAfterAnyStepOfARepairIsRecovered() throws {
-        try interruptEveryStep(steps: [.helperWritten, .backupMade, .originalKept, .helperPlaced, .backupRemoved],
-                               first: { ($0.newOriginal, $0.original) }, expectOriginal: { $0.newOriginal }, size: 5000)
+        try interruptEveryStep(steps: [.helperWritten, .backupMade, .originalKept, .helperPlaced],
+                               first: { ($0.newOriginal, $0.original) }, expectOriginal: { $0.newOriginal }, size: 5000,
+                               keptBackup: { $0.original })
     }
 
     @Test func aLeftoverTemporaryFileIsRemovedAndTheOriginalSurvivesStoppingThere() throws {
@@ -198,7 +201,8 @@ import Testing
 
     /// A helper from before the marker existed: no marker, and a different size from the current one.
     private func legacyHelper() -> (data: Data, known: SteamKnownHelper) {
-        let data = Data("MZ-legacy-helper-without-marker".utf8) + Data(repeating: 0x42, count: 80)
+        // A complete program (as any helper is), so that without its hash it would pass for Steam's file.
+        let data = SteamEnv.program(size: 200, fill: 0x42)
         return (data, SteamKnownHelper(length: data.count, sha256Hex: sha(data)))
     }
 
@@ -315,14 +319,30 @@ import Testing
         #expect(env.read(b, "steamwebhelper_real.exe") == env.original)
     }
 
-    @Test func aStaleBackupIsRemovedOnceTheStateIsRight() throws {
+    @Test func aBackupStaysUntilSteamHasRunAndIsThenRemovedByConfirming() throws {
         let env = try SteamEnv()
         let b = try env.installedSteam(webhelper: env.padded(4000), real: env.original)
-        try Data("old".utf8).write(to: env.webHelperFolder(b).appendingPathComponent("steamwebhelper_real.exe.dombay-old"))
+        let backup = env.webHelperFolder(b).appendingPathComponent("steamwebhelper_real.exe.dombay-old")
+        try env.newOriginal.write(to: backup)
         let fix = SteamWebHelperFix(bottle: b, helper: env.helperData, afterStep: nil)
-        #expect(try fix.plan() == .removeBackup)
-        try fix.perform(.removeBackup)
         #expect(try fix.plan() == .upToDate)
+        try fix.perform(try fix.plan())
+        #expect(env.read(b, "steamwebhelper_real.exe.dombay-old") == env.newOriginal)   // not removed by checking
+        try fix.confirmWorks()
+        #expect(!env.box.exists(backup))
+        try fix.confirmWorks()   // nothing left: nothing happens
+        #expect(try fix.plan() == .upToDate)
+    }
+
+    @Test func confirmingDoesNothingWhileTheFilesAreNotRight() throws {
+        let env = try SteamEnv()
+        // Steam's new file is in place and the helper is not: the backup may be needed.
+        let b = try env.installedSteam(webhelper: env.newOriginal, real: env.original)
+        let backup = env.webHelperFolder(b).appendingPathComponent("steamwebhelper_real.exe.dombay-old")
+        try env.original.write(to: backup)
+        let fix = SteamWebHelperFix(bottle: b, helper: env.helperData, afterStep: nil)
+        try fix.confirmWorks()
+        #expect(env.box.exists(backup))
     }
 
     @Test func aFileThatIsEmptyBesideAGoodOriginalIsLeftForSteamToRepair() throws {

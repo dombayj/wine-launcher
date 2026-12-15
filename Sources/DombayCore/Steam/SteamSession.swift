@@ -29,6 +29,9 @@ public final class SteamSession: @unchecked Sendable {
     /// Set when the first `steam.exe` has been handed to Wine, and when it has ended.
     let firstRunLaunched = Flag()
     let firstRunEnded = Flag()
+    /// Set by `forceQuit` once it has confirmed that the bottle's programs are gone. A session that cannot
+    /// get an answer from Wine ends then, instead of trying for ever.
+    let endRequested = Flag()
     let takeOver: Bool
     let problems = FirstValue<String>()
     private let lock = NSLock()
