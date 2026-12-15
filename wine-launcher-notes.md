@@ -173,7 +173,7 @@ Still open:
 ## Steam work in progress (updated 2026-12-15, evening)
 
 Steam setup, open and close passed a second review, and all its findings are fixed. The app
-(`Sources/Dombay`, `Sources/DombayUI`) is on the `bottles` branch. All 335 tests pass
+(`Sources/Dombay`, `Sources/DombayUI`) is on the `bottles` branch. All 359 tests pass
 (`swift test`, about 90 seconds). Nothing has run against real Steam yet. Keep the Mac awake
 during tests: sleep makes them fail or look stuck.
 
@@ -182,13 +182,20 @@ Build the app: compile `helper/webhelper.c` with `x86_64-w64-mingw32-clang -O2 -
 For trying it out, set `DOMBAY_DATA_FOLDER` to a temporary folder that holds
 `Wine/Wine Stable.app`. Do not change the helper in the working Steam.
 
+Done on 2026-12-15: progress bar; Wine download and Rosetta check; install.sh; full setups with real
+Steam from nothing; Isaac started from the Steam that Dombay set up. After a Force Quit or crash
+Steam checks checksums, so Dombay puts Steam's own file back, lets Steam check, and then puts the fix
+back (`.dombay-steam-unclean`). Checked with real Steam: 17 seconds.
+
 Next:
 
-1. Progress bar: done on 2026-12-15. Every step shows a bar. During Steam's own first update it
-   shows the real figures from Steam's `logs/bootstrap_log.txt`; otherwise it only moves.
-2. The real Steam test in a temporary bottle. The user clicks through the installer. Signing in is
-   not needed for it: the sign-in window already shows whether the black-window fix works.
-3. Move the working Steam bottle into the app, after a backup and the user's go-ahead.
+1. First release: a public GitHub repository, with Dombay.zip attached to a release and `install.sh`
+   as the way to install. The user's OK is needed before publishing. Then run the install command once.
+2. Let the friend try it (M3). Not tried yet: a Mac without Rosetta.
+3. Later: a license, the Rosetta timeline, a fix that changes no Steam file, "Remove Steam".
+
+Known gaps: `steam.exe -shutdown` starts Steam if it has just gone; after Steam is killed hard, some
+Wine programs can stay without being noticed.
 
 Steam account, checked on 2026-12-15: Dombay has no code that reads or sends passwords or sign-in
 data; its only download is Steam's installer from Valve. But Steam's agreement says users may not
