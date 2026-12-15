@@ -173,7 +173,7 @@ Still open:
 ## Steam work in progress (updated 2026-12-15, evening)
 
 Steam setup, open and close passed a second review, and all its findings are fixed. The app
-(`Sources/Dombay`, `Sources/DombayUI`) is on the `bottles` branch. All 359 tests pass
+(`Sources/Dombay`, `Sources/DombayUI`) is on the `bottles` branch. All 364 tests pass
 (`swift test`, about 90 seconds). Nothing has run against real Steam yet. Keep the Mac awake
 during tests: sleep makes them fail or look stuck.
 
@@ -187,12 +187,23 @@ Steam from nothing; Isaac started from the Steam that Dombay set up. After a For
 Steam checks checksums, so Dombay puts Steam's own file back, lets Steam check, and then puts the fix
 back (`.dombay-steam-unclean`). Checked with real Steam: 17 seconds.
 
+Version 0.1 was published on 2026-12-15 (public repository, `install.sh`, release v0.1).
+
+First try on another Mac (M3, macOS 26.6.2): setup froze after "update complete, launching Steam",
+with `virtual_setup_exception nested exception on signal stack` in Wine's log. Probable cause, not
+proven: WineHQ bug 60494 (32-bit programs crash or hang at random under Rosetta), see
+https://github.com/Gcenx/macOS_Wine_builds/issues/172. Isaac is 32-bit too and could be affected.
+0.1.1 restarts a frozen Steam during setup, up to 3 times. A real setup on the M2 still works (113 s,
+no restarts); the freeze itself could not be reproduced there.
+
 Next:
 
-1. First release: a public GitHub repository, with Dombay.zip attached to a release and `install.sh`
-   as the way to install. The user's OK is needed before publishing. Then run the install command once.
-2. Let the friend try it (M3). Not tried yet: a Mac without Rosetta.
-3. Later: a license, the Rosetta timeline, a fix that changes no Steam file, "Remove Steam".
+1. WAITING: the user will test 0.1.1 when they are back. It is committed and built
+   (`build/Dombay.zip`) but NOT pushed or published; that needs the user's OK. The install command
+   gives 0.1 until then.
+2. After publishing, try it on the M3. If it fails, get the newest file from Dombay's Logs folder.
+3. Undecided: delete an unfinished setup for good instead of moving it to the Trash.
+4. Later: a license, the Rosetta timeline, a fix that changes no Steam file, "Remove Steam".
 
 Known gaps: `steam.exe -shutdown` starts Steam if it has just gone; after Steam is killed hard, some
 Wine programs can stay without being noticed.
