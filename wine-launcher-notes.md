@@ -129,8 +129,8 @@ First job: create, list and delete bottles, with tests and no UI.
 - Bottle logic: done and reviewed.
 - Running Wine: done, reviewed, and checked with real Wine in temporary bottles. All 136
   tests pass.
-- Steam setup, open and close: written in `Sources/DombayCore/Steam`, reviewed once, fixed,
-  and waiting for a second review. See "Steam work in progress" below.
+- Steam setup, open and close: written in `Sources/DombayCore/Steam`, reviewed twice and
+  fixed. Not run with real Steam yet. See "Steam work in progress" below.
 
 Found with real Wine 11.0_1:
 
@@ -170,21 +170,31 @@ Still open:
 - Deleting a bottle does not check whether it is in use. Stop its programs first.
 - Not tested with real Wine: `prepare` failing or being cancelled halfway, and a full disk.
 
-## Steam work in progress (updated 2026-12-15)
+## Steam work in progress (updated 2026-12-15, evening)
 
-All 251 tests pass (`swift test`, about 90 seconds). Nothing in the Steam code has run against
-real Steam yet. Keep the Mac awake during tests: sleep makes them fail or look stuck.
+Steam setup, open and close passed a second review, and all its findings are fixed. The app
+(`Sources/Dombay`, `Sources/DombayUI`) is on the `bottles` branch. All 331 tests pass
+(`swift test`, about 90 seconds). Nothing has run against real Steam yet. Keep the Mac awake
+during tests: sleep makes them fail or look stuck.
 
-Fixed on 2026-12-15: a second start of `steam.exe` (Steam opened while open) could bring Steam
-back after `close` or `forceQuit` had answered; and a Steam that restarted while closing was
-asked to quit only once. It is now asked again every 10 seconds (`shutdownRepeat`).
+Build the app: compile `helper/webhelper.c` with `x86_64-w64-mingw32-clang -O2 -municode
+-mwindows` from `~/wine-lab/tools/llvm-mingw`, then run `scripts/make-app.sh <webhelper.exe>`.
+For trying it out, set `DOMBAY_DATA_FOLDER` to a temporary folder that holds
+`Wine/Wine Stable.app`. Do not change the helper in the working Steam.
 
-`helper/webhelper.c` compiles with `x86_64-w64-mingw32-clang -O2 -municode -mwindows` from
-`~/wine-lab/tools/llvm-mingw`, and the marker is in the file. Do not change the helper in the
-working Steam.
+Next:
 
-Next: second review of the risky parts, then the real Steam test in a temporary bottle, then
-the home screen.
+1. Progress bar (asked for by the user on 2026-12-15): show one while Steam is loading, in
+   place of the spinner. Not designed yet: look up how CrossOver does it, and find out for which
+   stages real progress can be measured. Never show an invented percentage.
+2. The real Steam test in a temporary bottle, with the user: they click through the installer
+   and sign in.
+3. Move the working Steam bottle into the app, after a backup and the user's go-ahead.
+
+The user saw the home page on 2026-12-15 and likes it.
+
+Known gap: after a failed first update the message mentions Force Quit, but the screen offers
+it only while quitting.
 
 The real Steam test must check: `steam.exe -shutdown`; `tasklist` with Steam running, closed
 and restarting; that a repeated `-shutdown` is harmless; how long the first update takes and which files change; drive links during
