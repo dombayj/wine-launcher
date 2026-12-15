@@ -129,8 +129,8 @@ First job: create, list and delete bottles, with tests and no UI.
 - Bottle logic: done and reviewed.
 - Running Wine: done, reviewed, and checked with real Wine in temporary bottles. All 136
   tests pass.
-- Steam setup, open and close: written in `Sources/DombayCore/Steam`, reviewed once, and
-  being fixed. See "Steam work in progress" below.
+- Steam setup, open and close: written in `Sources/DombayCore/Steam`, reviewed once, fixed,
+  and waiting for a second review. See "Steam work in progress" below.
 
 Found with real Wine 11.0_1:
 
@@ -170,25 +170,24 @@ Still open:
 - Deleting a bottle does not check whether it is in use. Stop its programs first.
 - Not tested with real Wine: `prepare` failing or being cancelled halfway, and a full disk.
 
-## Steam work in progress (stopped 2026-12-14, 23:05)
+## Steam work in progress (updated 2026-12-15)
 
-Not ready for real Steam. The first review found ways to lose Steam's original web helper,
-overlapping operations, and games stopped without asking. The coder has written fixes for
-all 15 points, but they are not fully tested or reviewed.
+All 251 tests pass (`swift test`, about 90 seconds). Nothing in the Steam code has run against
+real Steam yet. Keep the Mac awake during tests: sleep makes them fail or look stuck.
 
-Continue here:
+Fixed on 2026-12-15: a second start of `steam.exe` (Steam opened while open) could bring Steam
+back after `close` or `forceQuit` had answered; and a Steam that restarted while closing was
+asked to quit only once. It is now asked again every 10 seconds (`shutdownRepeat`).
 
-1. Run `swift test --filter SteamSafetyTests` (takes over 2 minutes). Known failure:
-   `aFirstSteamThatRestartsQuicklyWithExitStatusZeroIsNotAFailedStart`. It is either the
-   fake Wine's timing or a real fault in how "ended quickly" is judged.
-2. Run `SteamCloseTests` (two tests were edited and not run again), then the full suite.
-3. Check whether `close` can return while a repeated start of Steam is still pending.
-4. Compile `helper/webhelper.c` with the compiler in `~/wine-lab/tools/llvm-mingw` and check
-   that the marker is in the file. Do not change the helper in the working Steam.
-5. Second review of the risky parts, then the real Steam test in a temporary bottle.
+`helper/webhelper.c` compiles with `x86_64-w64-mingw32-clang -O2 -municode -mwindows` from
+`~/wine-lab/tools/llvm-mingw`, and the marker is in the file. Do not change the helper in the
+working Steam.
+
+Next: second review of the risky parts, then the real Steam test in a temporary bottle, then
+the home screen.
 
 The real Steam test must check: `steam.exe -shutdown`; `tasklist` with Steam running, closed
-and restarting; how long the first update takes and which files change; drive links during
+and restarting; that a repeated `-shutdown` is harmless; how long the first update takes and which files change; drive links during
 all of it; cancelling at each step; and the registry settings afterwards.
 
 Chosen by the manager, told to the user, who can still change them: a program still running

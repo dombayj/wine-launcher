@@ -59,6 +59,7 @@ final class SteamEnv: @unchecked Sendable {
             let procs = base.appendingPathComponent("\(dir)/procs")
             for pid in (try? fm.contentsOfDirectory(atPath: procs.path)) ?? [] {
                 if let n = Int32(pid) { kill(n, SIGKILL) }
+                try? fm.removeItem(at: procs.appendingPathComponent(pid))   // a killed fake cannot do it itself
             }
         }
     }
@@ -114,6 +115,7 @@ final class SteamEnv: @unchecked Sendable {
         t.restartGap = .milliseconds(700)
         t.quickEnd = .milliseconds(800)
         t.commandTimeout = .seconds(30)
+        t.shutdownRepeat = .seconds(2)
         return t
     }
 
@@ -207,7 +209,7 @@ final class SteamEnv: @unchecked Sendable {
         case "$1" in
           wineboot)
             if [ -f "$S/wineboot-hangs" ]; then
-              i=0; while [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
+              while [ $SECONDS -lt 60 ]; do sleep 0.05; done
             fi
             exit 0 ;;
           reg) exit 0 ;;
@@ -228,7 +230,7 @@ final class SteamEnv: @unchecked Sendable {
           *SteamSetup.exe)
             [ -f "$WINEPREFIX/drive_c/SteamSetup.exe" ] && touch "$S/installer-copy-was-there"
             if [ -f "$S/installer-hangs" ]; then
-              i=0; while [ ! -f "$S/installer-release" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
+              while [ ! -f "$S/installer-release" ] && [ $SECONDS -lt 60 ]; do sleep 0.05; done
             fi
             if [ -f "$S/installer-cancel" ]; then exit 1; fi
             d="$WINEPREFIX/drive_c/Program Files (x86)/Steam"
@@ -249,6 +251,7 @@ final class SteamEnv: @unchecked Sendable {
               done
               exit 0
             fi
+            if [ -f "$S/slow-start" ]; then rm -f "$S/slow-start"; sleep 4; fi
             for f in "$S"/procs/*; do
               [ -e "$f" ] || continue
               read -r n < "$f"
@@ -272,8 +275,7 @@ final class SteamEnv: @unchecked Sendable {
               n=$(cat "$S/w-fails")
               if [ "$n" -gt 0 ]; then echo $((n-1)) > "$S/w-fails"; exit 5; fi
             fi
-            i=0
-            while [ $i -lt 1200 ] && [ -n "$(ls "$S/procs" 2>/dev/null)" ]; do sleep 0.05; i=$((i+1)); done
+            while [ $SECONDS -lt 60 ] && [ -n "$(ls "$S/procs" 2>/dev/null)" ]; do sleep 0.05; done
             exit 0 ;;
           -k)
             live=""
@@ -295,8 +297,8 @@ final class SteamEnv: @unchecked Sendable {
     /// The fake `steam.exe`. It is the only thing that behaves differently by flag files.
     static let steamScript = """
     S=$(dirname "$0")
+    rm -f "$S/shutdown"   # before it is listed, so that no request to the listed one is lost
     echo steam.exe > "$S/procs/$$"
-    rm -f "$S/shutdown"
     trap 'rm -f "$S/procs/$$"; exit 0' TERM INT HUP
     d="$WINEPREFIX/drive_c/Program Files (x86)/Steam"
     w="$d/bin/cef/cef.win64"
@@ -329,11 +331,21 @@ final class SteamEnv: @unchecked Sendable {
       ( sleep 0.8; sh "$S/steam.sh" ) </dev/null >/dev/null 2>&1 &
       rm -f "$S/procs/$$"; exit 0
     fi
-    i=0
-    while [ $i -lt 1200 ]; do
+    while [ $SECONDS -lt 60 ]; do
       if [ -f "$S/shutdown" ] && [ ! -f "$S/ignore-shutdown" ]; then break; fi
-      sleep 0.05; i=$((i+1))
+      sleep 0.05
     done
+    if [ -f "$S/shutdown-restarts-gap" ]; then
+      rm -f "$S/shutdown-restarts-gap"; touch "$S/restarted"
+      ( sleep 0.8; sh "$S/steam.sh" ) </dev/null >/dev/null 2>&1 &
+    fi
+    if [ -f "$S/shutdown-restarts-overlap" ]; then
+      rm -f "$S/shutdown-restarts-overlap"
+      sh "$S/steam.sh" </dev/null >/dev/null 2>&1 &
+      n=0
+      while [ $n -lt 100 ] && [ "$(grep -l steam.exe "$S"/procs/* | wc -l)" -lt 2 ]; do sleep 0.05; n=$((n+1)); done
+      touch "$S/restarted"
+    fi
     rm -f "$S/procs/$$"
     exit 0
     """
@@ -343,8 +355,7 @@ final class SteamEnv: @unchecked Sendable {
     S=$(dirname "$0")
     echo "${FAKE_NAME:-game.exe}" > "$S/procs/$$"
     trap 'rm -f "$S/procs/$$"; exit 0' TERM INT HUP
-    i=0
-    while [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
+    while [ $SECONDS -lt 60 ]; do sleep 0.05; done
     rm -f "$S/procs/$$"
     """
 }

@@ -34,7 +34,7 @@ public final class SteamSession: @unchecked Sendable {
     private let lock = NSLock()
     private var done = false
     private var ending = false
-    private var relaunches = 0
+    private var relaunches: [Flag] = []
     private var task: Task<SteamSessionResult, Never>?
 
     init(bottle: Bottle, log: WineLog, takeOver: Bool) {
@@ -56,21 +56,29 @@ public final class SteamSession: @unchecked Sendable {
     func markFinished() { lock.withLock { done = true } }
 
     /// A second `steam.exe` is about to be started in this session. False if the session is already
-    /// ending, then a new session is needed.
-    func beginRelaunch() -> Bool {
+    /// ending, then a new session is needed. The flag must be set when it has been handed to Wine, and
+    /// given to `endRelaunch` when it has ended.
+    func beginRelaunch() -> Flag? {
         lock.withLock {
-            guard !ending && !done else { return false }
-            relaunches += 1
-            return true
+            guard !ending && !done else { return nil }
+            let launched = Flag()
+            relaunches.append(launched)
+            return launched
         }
     }
-    func endRelaunch() { lock.withLock { relaunches -= 1 } }
+    func endRelaunch(_ launched: Flag) { lock.withLock { relaunches.removeAll { $0 === launched } } }
+
+    /// True while a `steam.exe` started by this session (the first or a later one) has not ended. While
+    /// no `steam.exe` is listed, such a start may still bring one.
+    var startsPending: Bool { !firstRunEnded.isSet || lock.withLock { !relaunches.isEmpty } }
+    /// True once every `steam.exe` this session is starting has been handed to Wine.
+    var startsLaunched: Bool { firstRunLaunched.isSet && lock.withLock { relaunches.allSatisfy(\.isSet) } }
 
     /// The session decides to end. False while a second `steam.exe` is being started; after a true
     /// no more can be started.
     func beginEnding() -> Bool {
         lock.withLock {
-            guard relaunches == 0 else { return false }
+            guard relaunches.isEmpty else { return false }
             ending = true
             return true
         }

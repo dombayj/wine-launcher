@@ -99,23 +99,76 @@ final class Count: @unchecked Sendable {
         #expect(env.started([env.steamExe]) == starts && env.running().isEmpty)
     }
 
-    @Test func aStartQueuedBehindACloseIsCancelled() async throws {
+    /// A start that was already waiting for its turn when the close came never starts anything.
+    @Test func aStartQueuedBeforeACloseIsCancelled() async throws {
+        let env = try SteamEnv()
+        _ = try env.installedSteam()
+        let store = env.store()
+        let first = Task { try await store.open() }    // holds the turn: its Steam never downloads the helper
+        #expect(await env.box.wait { env.started([env.steamExe]) == 1 })
+        let queued = Task { try await store.open() }
+        try await Task.sleep(for: .milliseconds(500))  // let it get in the queue
+        _ = try await store.close(timeout: .seconds(10))
+        await #expect(throws: CancellationError.self) { try await first.value }
+        await #expect(throws: CancellationError.self) { try await queued.value }
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(env.started([env.steamExe]) == 1)
+        #expect(env.running().isEmpty)
+    }
+
+    /// A start asked for during a close runs after it (or just before it). Nothing gets lost: the
+    /// Steam it opens can be closed again.
+    @Test func aStartDuringACloseLeavesASteamThatCanBeClosed() async throws {
         let env = try SteamEnv()
         _ = try env.readySteam()
         let store = env.store()
         let session = try await store.open()
         #expect(await env.box.wait { env.running() == ["steam.exe"] })
-        async let closing = store.close(timeout: .seconds(10))
-        async let reopened = Task { try await store.open() }.result
+        async let closing = store.close(timeout: .seconds(20))
+        let reopened = Task { try await store.open() }
         _ = try await closing
-        _ = await session.result()
-        let second = await reopened
-        // Either it ran before the close (same session) or the close cancelled it: never a Steam left running.
-        if case .success = second {} else { #expect(true) }
-        try await Task.sleep(for: .milliseconds(300))
-        let again = try await store.close(timeout: .seconds(10))
+        let second = await reopened.result
+        // Closed before waiting for the sessions: they last as long as a Steam runs in the bottle.
+        let again = try await store.close(timeout: .seconds(20))
         #expect(again == .nothingWasRunning || again == .closed(remainingProgramsStopped: false))
         #expect(env.running().isEmpty)
+        _ = await session.result()
+        if case .success(let other) = second { _ = await other.result() }
+    }
+
+    /// Opening an open Steam starts `steam.exe` again in the background. One that is slow must not
+    /// become a new Steam after the close has answered.
+    @Test func closeWaitsForASlowSecondStart() async throws {
+        let env = try SteamEnv()
+        _ = try env.readySteam()
+        let store = env.store()
+        let session = try await store.open()
+        #expect(await env.box.wait { env.running() == ["steam.exe"] })
+        try env.flag("slow-start")
+        _ = try await store.open()
+        let result = try await store.close(timeout: .seconds(20))
+        #expect(result == .closed(remainingProgramsStopped: false))
+        #expect(!session.startsPending)
+        try await Task.sleep(for: .seconds(5))
+        #expect(env.running().isEmpty)
+        env.killAll()   // so that a failure does not wait for the fake's own end
+        _ = await session.result()
+    }
+
+    @Test func forceQuitAlsoEndsASlowSecondStart() async throws {
+        let env = try SteamEnv()
+        _ = try env.readySteam()
+        let store = env.store()
+        let session = try await store.open()
+        #expect(await env.box.wait { env.running() == ["steam.exe"] })
+        try env.flag("slow-start")
+        _ = try await store.open()
+        try await store.forceQuit()
+        #expect(!session.startsPending)
+        try await Task.sleep(for: .seconds(5))
+        #expect(env.running().isEmpty)
+        env.killAll()
+        _ = await session.result()
     }
 
     // MARK: Cancelling at each step
@@ -357,6 +410,9 @@ final class Count: @unchecked Sendable {
         try env.flag("restart-overlap")
         let session = try await env.store().open()
         #expect(await env.box.wait { env.has("restarted") })
+        // The user closes Steam only after the session has looked whether the restarted one is there.
+        _ = await env.box.wait { env.calls(includingTasklist: true).contains { $0.first == "tasklist" } }
+        try await Task.sleep(for: .milliseconds(500))
         await env.endSteam()
         let result = await session.result()
         #expect(result.exitStatus == 0 && !result.endedQuickly)

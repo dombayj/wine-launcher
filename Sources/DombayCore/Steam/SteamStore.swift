@@ -25,6 +25,9 @@ public struct SteamTimings: Sendable {
     public var restartGap: Duration = .seconds(2)
     /// A `steam.exe` that fails or is gone sooner than this after starting counts as a failed start.
     public var quickEnd: Duration = .seconds(5)
+    /// While closing: how often a `steam.exe` that is still there is asked to quit again. It may be a new
+    /// one after a restart, or one that was not ready for the first request.
+    public var shutdownRepeat: Duration = .seconds(10)
     /// The longest a short Wine command (`reg`, `tasklist`, `steam.exe -shutdown`) may take.
     public var commandTimeout: Duration = .seconds(120)
     /// How often a running Steam's window helper is looked at, to notice an update that undid the fix.
@@ -508,36 +511,37 @@ public final class SteamStore: @unchecked Sendable {
             let session = liveSession()
             _ = try? await waitForPendingStart(session, bottle: bottle, within: timings.startVisibleWait, problems: problems)
             let result = try await stopAndConfirm(bottle)
-            // A Steam that was being started has ended with the rest.
+            // A Steam that was being started has ended with the rest, or it starts only now: stop that too.
             if let session {
-                var waited = Duration.zero
-                while !session.firstRunEnded.isSet {
-                    if waited >= timings.stopWait { throw SteamError.stillRunningAfterStop }
-                    try await Self.pause(.milliseconds(50))
-                    waited += .milliseconds(50)
+                let clock = SuspendingClock()
+                let deadline = clock.now + timings.stopWait
+                while session.startsPending {
+                    if clock.now >= deadline { throw SteamError.stillRunningAfterStop }
+                    try await Self.pause(.milliseconds(500))
+                    if session.startsPending, session.startsLaunched { try await stopAndConfirm(bottle) }
                 }
             }
             return result
         }
     }
 
-    /// Waits until a Steam that this app has just started (its first run) shows up in `tasklist`, or that
-    /// run has ended. False if it did not show up in time.
+    /// Waits until a Steam that this app has just started (the first or a later one) shows up in
+    /// `tasklist`, or all those starts have ended. False if it did not show up in time.
     private func waitForPendingStart(_ session: SteamSession?, bottle: Bottle, within: Duration,
                                      problems: DriveProblems) async throws -> Bool {
-        guard let session, !session.firstRunEnded.isSet else { return true }
+        guard let session, session.startsPending else { return true }
         let clock = SuspendingClock()
         let deadline = clock.now + within
         while clock.now < deadline {
-            if session.firstRunEnded.isSet { return true }
-            if session.firstRunLaunched.isSet {
+            if !session.startsPending { return true }
+            if session.startsLaunched {
                 if let names = try? await Self.readProcesses(runner: runner, bottle: bottle,
                                                               limit: timings.commandTimeout, problems: problems),
                    names.contains("steam.exe") { return true }
             }
             try await Self.pause(.milliseconds(100))
         }
-        return session.firstRunEnded.isSet
+        return !session.startsPending
     }
 
     private func closeSequence(_ bottle: Bottle, logs: OperationLogs, timeout: Duration, mayForce: Bool,
@@ -551,7 +555,7 @@ public final class SteamStore: @unchecked Sendable {
         if probeBusy, !(try await isBusy(bottle, limit: max(.seconds(1), min(timings.busyProbe, left())))) {
             return .nothingWasRunning
         }
-        var requested = false
+        var requested: SuspendingClock.Instant?
         var sawSteam = false
         do {
             return try await closeLoop(bottle, logs: logs, mayForce: mayForce, problems: problems, pending: pending,
@@ -576,25 +580,27 @@ public final class SteamStore: @unchecked Sendable {
     }
 
     private func closeLoop(_ bottle: Bottle, logs: OperationLogs, mayForce: Bool, problems: DriveProblems,
-                           pending: SteamSession?, requested: inout Bool, sawSteam: inout Bool,
+                           pending: SteamSession?, requested: inout SuspendingClock.Instant?, sawSteam: inout Bool,
                            left: () -> Duration, limit: () -> Duration) async throws -> SteamCloseResult {
+        let clock = SuspendingClock()
         while true {
             // 1. Steam itself.
             var names = try await Self.readProcesses(runner: runner, bottle: bottle, limit: limit(), problems: problems)
-            if !names.contains("steam.exe"), let pending, !pending.firstRunEnded.isSet {
+            if !names.contains("steam.exe"), let pending, pending.startsPending {
                 // Started a moment ago by this app: wait for it to show up, or it would start after we are done.
                 if !(try await waitForPendingStart(pending, bottle: bottle, within: min(timings.startVisibleWait, left()),
                                                    problems: problems)) {
                     return try await giveUp(bottle, mayForce: mayForce)
                 }
                 names = try await Self.readProcesses(runner: runner, bottle: bottle, limit: limit(), problems: problems)
+                requested = nil   // one that shows up now has not been asked yet
             }
             if names.contains("steam.exe") {
                 sawSteam = true
                 if left() <= .zero { return try await giveUp(bottle, mayForce: mayForce) }
-                if !requested {
+                if requested.map({ $0.duration(to: clock.now) >= timings.shutdownRepeat }) ?? true {
                     try await requestShutdown(bottle, logs: logs, limit: limit(), problems: problems)
-                    requested = true
+                    requested = clock.now
                 }
                 try await Self.pause(min(timings.pollInterval, max(.milliseconds(10), left())))
                 continue
@@ -603,7 +609,7 @@ public final class SteamStore: @unchecked Sendable {
                 // Gone. Steam restarts itself after updates, so it must stay gone for a moment.
                 try await Self.pause(timings.restartGap)
                 let again = try await Self.readProcesses(runner: runner, bottle: bottle, limit: limit(), problems: problems)
-                if again.contains("steam.exe") { requested = false; continue }   // restarted: ask again
+                if again.contains("steam.exe") { requested = nil; continue }   // restarted: ask again
             }
             // 2. The rest of the bottle.
             switch try await runner.waitForExit(of: bottle, timeout: timings.closeGrace) {
@@ -814,13 +820,14 @@ public final class SteamStore: @unchecked Sendable {
     /// and the new process ends. False if the session is already ending. A failure is kept for the
     /// session's result.
     private func startSteamAgain(in session: SteamSession, problems: DriveProblems) -> Bool {
-        guard session.beginRelaunch() else { return false }
+        guard let launched = session.beginRelaunch() else { return false }
         let runner = self.runner, bottle = session.bottle, log = session.log
         Task {
-            defer { session.endRelaunch() }
+            defer { session.endRelaunch(launched) }
             do {
-                let result = try await runner.run([SteamPaths.windowsSteamExe], in: bottle, timeout: nil, log: log,
-                                                  onDriveLinkProblem: problems.handler)
+                let result = try await runner.run([SteamPaths.windowsSteamExe], in: bottle, extraEnvironment: [:],
+                                                  timeout: nil, log: log, onDriveLinkProblem: problems.handler,
+                                                  launched: launched, insidePrepare: false)
                 problems.note(result)
             } catch {
                 session.problems.set(error.localizedDescription)

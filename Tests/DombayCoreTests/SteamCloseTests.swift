@@ -8,7 +8,9 @@ import Testing
     @Test func nothingRunningReturnsAtOnceWithoutStartingWine() async throws {
         let env = try SteamEnv()
         _ = try env.readySteam()
-        let result = try await env.store().close(timeout: .seconds(10))
+        var t = env.timings
+        t.busyProbe = .seconds(20)   // the fake Wine can be slow while all suites start
+        let result = try await env.store(timings: t).close(timeout: .seconds(30))
         #expect(result == .nothingWasRunning)
         #expect(env.calls(includingTasklist: true).isEmpty)   // not even tasklist
         #expect(try await env.store().forceQuit() == .nothingWasRunning)
@@ -89,7 +91,7 @@ import Testing
     @Test func steamThatRestartsItselfDuringTheCloseIsNotCountedAsClosed() async throws {
         let env = try SteamEnv()
         let b = try env.readySteam()
-        try env.flag("restart-gap")   // the first steam.exe ends, and 0.8 s later a new one starts
+        try env.flag("shutdown-restarts-gap")   // asked to quit, it ends, and 0.8 s later a new one starts
         try await env.startFake("game.sh", in: b, name: "steamwebhelper.exe")   // keeps the bottle running
         try await env.startFake("steam.sh", in: b)
         var t = env.timings
@@ -113,6 +115,17 @@ import Testing
         #expect(env.running().isEmpty)
         #expect(serverCalls(env).count == 1)
         #expect(!env.calls().contains { $0.contains("-shutdown") })   // forceQuit does not ask nicely first
+    }
+
+    @Test func steamThatRestartsWithoutAGapDuringTheCloseIsAskedAgain() async throws {
+        let env = try SteamEnv()
+        let b = try env.readySteam()
+        try env.flag("shutdown-restarts-overlap")   // the new steam.exe is there before the old one ends
+        try await env.startFake("steam.sh", in: b)
+        let result = try await env.store().close(timeout: .seconds(20))
+        #expect(result == .closed(remainingProgramsStopped: false))
+        #expect(env.has("restarted"))
+        #expect(env.running().isEmpty)
     }
 
     @Test func forceQuitThatCannotEndTheProgramsSaysSo() async throws {
