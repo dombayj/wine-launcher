@@ -53,9 +53,12 @@ final class SteamGate: @unchecked Sendable {
     }
     private var _session: SteamSession?
 
-    private func acquire() async {
+    /// Waits for the turn. `first` runs under the lock, in the same step that takes the turn or the
+    /// place in the queue, so nothing can get in between.
+    private func acquire(first: () -> Void = {}) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let now = lock.withLock { () -> Bool in
+                first()
                 if !held { held = true; return true }
                 waiters.append(continuation)
                 return false
@@ -94,12 +97,12 @@ final class SteamGate: @unchecked Sendable {
 
     /// Close and force quit: cancel what is starting or waiting to start, wait for it to end, then run alone.
     func runExclusive<T>(_ body: () async throws -> T) async throws -> T {
-        let cancel = lock.withLock { () -> (@Sendable () -> Void)? in
+        // One step: a start that asks after this is behind the close in the queue, never ahead of it.
+        // (`cancelStartup` only cancels a task, which is safe under the lock.)
+        await acquire {
             epoch += 1
-            return cancelStartup
+            cancelStartup?()
         }
-        cancel?()
-        await acquire()
         defer { release() }
         return try await body()
     }
