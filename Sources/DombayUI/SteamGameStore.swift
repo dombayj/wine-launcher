@@ -50,6 +50,9 @@ public struct SteamGameStore: GameStore {
 
     public func forceQuit() async throws { try await steam.forceQuit() }
 
+    private static let updateDetail = "This can take several minutes. Steam's window may be black. "
+        + "Do not sign in yet: Steam closes by itself and then opens again."
+
     static func stage(for progress: SteamProgress) -> StoreStage {
         switch progress {
         case .downloading:
@@ -62,8 +65,12 @@ public struct SteamGameStore: GameStore {
             return StoreStage("Installing Steam…",
                               detail: "Click through Steam's installer in its own window. Keep the folder it suggests.")
         case .updating:
-            return StoreStage("Steam is updating itself…",
-                              detail: "This can take several minutes. Steam's window may be black. Do not sign in yet: Steam closes by itself and then opens again.")
+            return StoreStage("Steam is updating itself…", detail: updateDetail)
+        case .downloadingUpdate(let done, let total):
+            let fraction = total > 0 ? Double(done) / Double(total) : 0
+            return StoreStage("Steam is updating itself…", detail: updateDetail,
+                              progress: StoreProgress(fraction: fraction,
+                                                      text: "Downloading: \(Int(fraction * 100))% (\(done / 1000) of \(total / 1000) MB)"))
         case .repairing:
             return StoreStage("Repairing Steam…", detail: "A Steam update removed one of Dombay's fixes. It is being put back.")
         }

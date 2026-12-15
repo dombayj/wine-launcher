@@ -92,20 +92,22 @@ struct StoreView: View {
         switch store.phase {
         case .working(let stage, let canCancel):
             Divider()
-            HStack(alignment: .top, spacing: 12) {
-                ProgressView().controlSize(.small).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(stage.title).fontWeight(.medium)
-                    if let detail = stage.detail { Text(detail).foregroundStyle(.secondary) }
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(stage.title).fontWeight(.medium)
+                        if let detail = stage.detail { Text(detail).foregroundStyle(.secondary) }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityElement(children: .combine)
+                    Spacer(minLength: 0)
+                    if canCancel {
+                        Button("Cancel", role: .cancel) { store.cancelSetup() }
+                            .keyboardShortcut(.cancelAction)
+                            .help("Stop the setup and remove what it has made so far")
+                    }
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityElement(children: .combine)
-                Spacer(minLength: 0)
-                if canCancel {
-                    Button("Cancel", role: .cancel) { store.cancelSetup() }
-                        .keyboardShortcut(.cancelAction)
-                        .help("Stop the setup and remove what it has made so far")
-                }
+                StageProgress(progress: stage.progress, label: stage.title)
             }
             .padding(16)
         case .failed(let failure):
@@ -120,6 +122,31 @@ struct StoreView: View {
             .padding(16)
         case .ready, .open:
             EmptyView()
+        }
+    }
+}
+
+/// The bar of a step: filled as far as was measured, or only moving when nothing can be measured.
+struct StageProgress: View {
+    let progress: StoreProgress?
+    let label: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Group {
+                if let progress {
+                    ProgressView(value: progress.fraction).animation(.easeOut, value: progress.fraction)
+                } else {
+                    ProgressView()
+                }
+            }
+            .progressViewStyle(.linear)
+            .tint(.teal)
+            .accessibilityLabel(label)
+            if let progress {
+                Text(progress.text).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                    .accessibilityHidden(true)   // the bar already says it
+            }
         }
     }
 }

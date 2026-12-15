@@ -50,6 +50,10 @@ struct SteamGameStoreTests {
 
     @Test func repairingIsNamed() {
         #expect(SteamGameStore.stage(for: .repairing).title == "Repairing Steam…")
+        let download = SteamGameStore.stage(for: .downloadingUpdate(doneKB: 168_000, totalKB: 336_000))
+        #expect(download.progress == StoreProgress(fraction: 0.5, text: "Downloading: 50% (168 of 336 MB)"))
+        #expect(download.title == SteamGameStore.stage(for: .updating).title)
+        #expect(SteamGameStore.stage(for: .updating).progress == nil)   // never an invented figure
     }
 }
 

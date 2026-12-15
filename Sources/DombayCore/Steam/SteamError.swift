@@ -8,6 +8,8 @@ public enum SteamProgress: Equatable, Sendable {
     case applyingFixes
     /// Steam is started once so that it can download its own update.
     case updating
+    /// The same, while Steam says how much of its update it has downloaded.
+    case downloadingUpdate(doneKB: Int64, totalKB: Int64)
     /// A Steam update replaced the black-window fix; it is being put back.
     case repairing
 }

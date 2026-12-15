@@ -788,6 +788,7 @@ public final class SteamStore: @unchecked Sendable {
         let clock = SuspendingClock()
         let weStarted = !(try await steamIsRunning(bottle, problems: problems, probeBusy: true))
         let launcherEnded = Flag()
+        let updateLog = SteamUpdateLog(steamFolder: SteamPaths.path(bottle, SteamPaths.steamFolder))
         var startTask: Task<Void, Never>?
         let watcher = DriveLinkWatcher.start(bottle, onProblem: problems.handler)
         do {
@@ -808,8 +809,14 @@ public final class SteamStore: @unchecked Sendable {
             var last = fix.updateSignature()
             var changedAt = clock.now
             var endedByItself = false
+            var shown: SteamUpdateLog.Download?
             while true {
                 try Task.checkCancellation()
+                let download = updateLog.download()
+                if download != shown {
+                    shown = download
+                    report(download.map { .downloadingUpdate(doneKB: $0.doneKB, totalKB: $0.totalKB) } ?? .updating)
+                }
                 let signature = fix.updateSignature()
                 if signature != last { last = signature; changedAt = clock.now }
                 let present = fix.downloadedFileExists()

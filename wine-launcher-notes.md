@@ -173,7 +173,7 @@ Still open:
 ## Steam work in progress (updated 2026-12-15, evening)
 
 Steam setup, open and close passed a second review, and all its findings are fixed. The app
-(`Sources/Dombay`, `Sources/DombayUI`) is on the `bottles` branch. All 331 tests pass
+(`Sources/Dombay`, `Sources/DombayUI`) is on the `bottles` branch. All 335 tests pass
 (`swift test`, about 90 seconds). Nothing has run against real Steam yet. Keep the Mac awake
 during tests: sleep makes them fail or look stuck.
 
@@ -184,12 +184,19 @@ For trying it out, set `DOMBAY_DATA_FOLDER` to a temporary folder that holds
 
 Next:
 
-1. Progress bar (asked for by the user on 2026-12-15): show one while Steam is loading, in
-   place of the spinner. Not designed yet: look up how CrossOver does it, and find out for which
-   stages real progress can be measured. Never show an invented percentage.
-2. The real Steam test in a temporary bottle, with the user: they click through the installer
-   and sign in.
+1. Progress bar: done on 2026-12-15. Every step shows a bar. During Steam's own first update it
+   shows the real figures from Steam's `logs/bootstrap_log.txt`; otherwise it only moves.
+2. The real Steam test in a temporary bottle. The user clicks through the installer. Signing in is
+   not needed for it: the sign-in window already shows whether the black-window fix works.
 3. Move the working Steam bottle into the app, after a backup and the user's go-ahead.
+
+Steam account, checked on 2026-12-15: Dombay has no code that reads or sends passwords or sign-in
+data; its only download is Steam's installer from Valve. But Steam's agreement says users may not
+modify its software or "tamper with the execution of Steam" without Valve's permission, and our
+replaced web helper can be seen as that. No case of a ban for it was found, and no statement from
+Valve that allows it either. Look for a fix that changes no Steam file before publishing.
+`--single-process` also turns off part of the protection of Steam's built-in browser, so buy and
+browse in a normal browser.
 
 The user saw the home page on 2026-12-15 and likes it.
 

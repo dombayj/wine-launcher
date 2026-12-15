@@ -46,10 +46,26 @@ public struct StoreEvents: Sendable {
 public struct StoreStage: Equatable, Sendable {
     public let title: String
     public let detail: String?
+    /// Only if it is really measured; nil shows a bar that just moves.
+    public let progress: StoreProgress?
 
-    public init(_ title: String, detail: String? = nil) {
+    public init(_ title: String, detail: String? = nil, progress: StoreProgress? = nil) {
         self.title = title
         self.detail = detail
+        self.progress = progress
+    }
+}
+
+/// Measured progress of a step.
+public struct StoreProgress: Equatable, Sendable {
+    /// From 0 to 1.
+    public let fraction: Double
+    /// For example "35% (118 of 336 MB)".
+    public let text: String
+
+    public init(fraction: Double, text: String) {
+        self.fraction = min(1, max(0, fraction))
+        self.text = text
     }
 }
 
