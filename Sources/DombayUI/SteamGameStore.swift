@@ -6,30 +6,41 @@ public struct SteamGameStore: GameStore {
     public let name = "Steam"
     private let steam: SteamStore
     private let install: WineInstall
+    private let wineInstaller: WineInstaller
     private let lastSession = LastSession()
 
     public init(folders: AppFolders, helper: URL) {
+        self.init(folders: folders, helper: helper, wineInstaller: WineInstaller(install: folders.wine))
+    }
+
+    init(folders: AppFolders, helper: URL, wineInstaller: WineInstaller) {
         install = folders.wine
+        self.wineInstaller = wineInstaller
         steam = SteamStore(runner: WineRunner(install: folders.wine, logsFolder: folders.logs),
                            bottles: BottleManager(bottlesFolder: folders.bottles), helper: helper)
     }
 
     public func isSetUp() throws -> Bool {
-        try install.validate()
-        return try steam.isSetUp()
+        try steam.isSetUp()   // a missing Wine is downloaded when Steam is set up or opened
     }
 
     public func setUp(events: StoreEvents) async throws {
+        try await getWine(events)
         _ = try await steam.setUp(progress: { events.stage(Self.stage(for: $0)) },
                                   onDriveLinkProblem: { events.macAccess($0.description) })
     }
 
     public func open(events: StoreEvents) async throws -> any StoreSession {
+        try await getWine(events)
         let session = try await steam.open(progress: { events.stage(Self.stage(for: $0)) },
                              onDriveLinkProblem: { events.macAccess($0.description) },
                              onFixOutdated: events.needsRestart)
         lastSession.set(session)
         return session
+    }
+
+    private func getWine(_ events: StoreEvents) async throws {
+        try await wineInstaller.installIfNeeded { events.stage(Self.stage(for: $0)) }
     }
 
     public func close(timeout: Duration,
@@ -50,7 +61,19 @@ public struct SteamGameStore: GameStore {
 
     public func forceQuit() async throws { try await steam.forceQuit() }
 
-    private static let updateDetail = "This can take several minutes. Steam's window may be black. "
+    static func stage(for progress: WineInstallProgress) -> StoreStage {
+        switch progress {
+        case .downloading(let done, let total):
+            let fraction = total > 0 ? Double(done) / Double(total) : 0
+            return StoreStage("Downloading Wine…", detail: "Wine runs Windows programs on a Mac. This is needed only once.",
+                              progress: StoreProgress(fraction: fraction,
+                                                      text: "\(Int(fraction * 100))% (\(done / 1_000_000) of \(total / 1_000_000) MB)"))
+        case .unpacking:
+            return StoreStage("Unpacking Wine…")
+        }
+    }
+
+    private static let updateDetail = "This can take several minutes. Steam's window may appear and be black for a moment. "
         + "Do not sign in yet: Steam closes by itself and then opens again."
 
     static func stage(for progress: SteamProgress) -> StoreStage {
@@ -83,6 +106,10 @@ public struct SteamGameStore: GameStore {
                 message: "Dombay needs its own copy of Wine to run Steam, and it was not found or cannot be started. "
                     + "Put “\(install.appURL.lastPathComponent)” in this folder, then try again:\n"
                     + install.appURL.deletingLastPathComponent().path)
+        }
+        if let problem = error as? WineInstallError {
+            return StoreFailure(title: problem == .rosettaMissing ? "Rosetta is missing" : "Wine could not be installed",
+                                message: problem.localizedDescription)
         }
         return StoreFailure(title: "Something went wrong with Steam", message: error.localizedDescription,
                             logFile: Self.logFile(of: error))

@@ -12,11 +12,31 @@ struct SteamUpdateLog {
     private let path: String
     /// Lines before this are from an earlier run of Steam.
     private let start: UInt64
+    /// Steam's windows are drawn by its web helper, which writes this file once it runs.
+    private let windowsLog: String
+    private let windowsStart: Stamp?
+
+    private struct Stamp: Equatable { let size: off_t, changed: Int, nanoseconds: Int }
+
+    private static func stamp(_ path: String) -> Stamp? {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return nil }
+        return Stamp(size: info.st_size, changed: info.st_mtimespec.tv_sec, nanoseconds: info.st_mtimespec.tv_nsec)
+    }
 
     init(steamFolder: String) {
         path = steamFolder + "/logs/bootstrap_log.txt"
+        windowsLog = steamFolder + "/logs/webhelper.txt"
+        windowsStart = Self.stamp(windowsLog)
         var info = stat()
         start = lstat(path, &info) == 0 ? UInt64(max(0, info.st_size)) : 0
+    }
+
+    /// True once Steam has started its windows since this was made. It does that only after its update has
+    /// been installed, so there is nothing left to wait for.
+    func windowsStarted() -> Bool {
+        guard let now = Self.stamp(windowsLog) else { return false }
+        return now != windowsStart
     }
 
     /// The download that is going on now, or nil if there is none or it is not known.

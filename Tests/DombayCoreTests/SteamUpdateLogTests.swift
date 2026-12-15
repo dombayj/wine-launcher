@@ -66,6 +66,30 @@ import Testing
         _ = try await env.store().forceQuit()
     }
 
+    @Test func steamIsClosedAsSoonAsItsWindowsStartInsteadOfAfterTheQuietTime() async throws {
+        let env = try SteamEnv()
+        let b = try env.installedSteam()
+        let logs = URL(fileURLWithPath: SteamPaths.path(b, SteamPaths.steamFolder)).appendingPathComponent("logs")
+        try env.box.dir(logs)
+        try Data("old".utf8).write(to: logs.appendingPathComponent("webhelper.txt"))   // from an earlier run
+        try env.flag("downloads-webhelper")
+        var t = env.timings
+        t.quietPeriod = .seconds(40)
+        let store = env.store(timings: t)
+        let opening = Task { try await store.open() }
+        // Steam is started after the update log has noted the old file, so only then is a write a new one.
+        // (A fixed wait made this test fail when the whole suite loaded the Mac: the write came first.)
+        #expect(await env.box.wait { env.running() == ["steam.exe"] })
+        try await Task.sleep(for: .seconds(2))
+        #expect(!env.calls().contains([env.steamExe, "-shutdown"]))   // the old file does not count
+        let begin = ContinuousClock.now
+        try Data("windows are starting".utf8).write(to: logs.appendingPathComponent("webhelper.txt"))
+        let session = try await opening.value
+        #expect(begin.duration(to: .now) < .seconds(20))
+        await env.endSteam()
+        _ = await session.result()
+    }
+
     private final class Seen: @unchecked Sendable {
         private let lock = NSLock()
         private var items: [SteamProgress] = []

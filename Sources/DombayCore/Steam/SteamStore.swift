@@ -821,6 +821,8 @@ public final class SteamStore: @unchecked Sendable {
                 if signature != last { last = signature; changedAt = clock.now }
                 let present = fix.downloadedFileExists()
                 if present, changedAt.duration(to: clock.now) >= timings.quietPeriod { break }
+                // Without the fix Steam's windows stay black, so it is closed as soon as they are starting.
+                if present, download == nil, updateLog.windowsStarted() { break }
                 if !weStarted || launcherEnded.isSet, !(try await isBusy(bottle)) {
                     guard present else { throw SteamError.steamEndedBeforeUpdate(logFile: try logs.main().url) }
                     endedByItself = true

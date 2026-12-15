@@ -1,0 +1,34 @@
+DOMBAY - READ ME FIRST
+
+Dombay lets you play Windows games from Steam on a Mac. It runs Windows Steam inside Wine.
+
+WHAT YOU NEED
+- A Mac with an Apple chip (M1 or newer) and macOS 15 or later.
+- At least 4 GB of free space, plus room for your games.
+- Your own Steam account.
+
+INSTALL
+1. Move Dombay to your Applications folder.
+2. Open it. macOS will block the first launch, because the app is not registered with Apple.
+   Try to open it once, then go to System Settings > Privacy & Security, scroll down and
+   click "Open Anyway".
+3. Click Steam. The first setup downloads Wine (185 MB) and Steam (about 340 MB). This takes a while.
+4. If Dombay says Rosetta is missing, open the Terminal app, paste this line and press Return:
+   softwareupdate --install-rosetta
+   Then try again.
+5. Click through Steam's installer and keep its folder as it is. Then sign in with your own account.
+
+PLEASE KNOW THIS
+- Wine is not a sandbox. A Windows program can reach your Mac's files. Only run games
+  you trust.
+- Account risk: Dombay replaces one of Steam's own files (steamwebhelper.exe) so that its window is
+  not black. Steam's agreement does not allow changing its software without Valve's permission.
+  We found no case of a ban for this, but Valve has not approved it either, so the risk is low
+  but not zero.
+- Do not buy things or browse in Steam's built-in browser here. Use a normal browser, because the fix
+  turns off part of its protection.
+- Avoid games with anti-cheat. They usually do not work, and may be risky for your account.
+
+ABOUT WINE
+Wine is free software under the LGPL. Dombay downloads it from its publisher at
+github.com/Gcenx/macOS_Wine_builds. Its source code is at winehq.org.
