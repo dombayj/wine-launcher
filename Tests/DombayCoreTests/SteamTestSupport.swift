@@ -128,6 +128,7 @@ final class SteamEnv: @unchecked Sendable {
         t.stopWait = .seconds(15)
         t.busyProbe = .seconds(4)
         t.fixCheckInterval = .milliseconds(200)
+        t.fixCheckEarlyInterval = .milliseconds(200)
         t.startVisibleWait = .seconds(10)
         t.restartGap = .milliseconds(700)
         t.quickEnd = .milliseconds(800)
@@ -353,6 +354,21 @@ final class SteamEnv: @unchecked Sendable {
         chmod 700 "$WINEPREFIX/dosdevices"
       done
     fi
+    # Real Steam after an unclean end (it never removed its marker): it checks checksums, not only sizes,
+    # and puts its own file back over a helper that is not the original.
+    dirty="$d/fake-dirty"
+    if [ -f "$dirty" ] && [ -f "$w/steamwebhelper.exe" ] && ! cmp -s "$w/steamwebhelper.exe" "$S/original.exe"; then
+      cp "$S/original.exe" "$w/steamwebhelper.exe"; touch "$S/replaced-helper"
+    fi
+    [ -d "$d" ] && touch "$dirty"
+    if [ -f "$S/fake-download" ]; then
+      mkdir -p "$d/logs"
+      i=1
+      while [ $i -le 12 ]; do
+        echo "[2026-01-01 00:00:00] Downloading update ($i of 100 KB)..." >> "$d/logs/bootstrap_log.txt"
+        i=$((i+1)); sleep 0.2
+      done
+    fi
     if [ ! -f "$w/steamwebhelper.exe" ] && [ -f "$S/downloads-webhelper" ]; then
       mkdir -p "$w"
       head -c 1000 "$S/original.exe" > "$w/steamwebhelper.exe"
@@ -360,12 +376,12 @@ final class SteamEnv: @unchecked Sendable {
       cp "$S/original.exe" "$w/steamwebhelper.exe"
     fi
     if [ -f "$S/restart-overlap" ]; then
-      rm -f "$S/restart-overlap"; sleep 0.3; touch "$S/restarted"
+      rm -f "$S/restart-overlap" "$dirty"; sleep 0.3; touch "$S/restarted"
       sh "$S/steam.sh" </dev/null >/dev/null 2>&1 &
       sleep 0.2; rm -f "$S/procs/$$"; exit 0
     fi
     if [ -f "$S/restart-gap" ]; then
-      rm -f "$S/restart-gap"; sleep 0.3; touch "$S/restarted"
+      rm -f "$S/restart-gap" "$dirty"; sleep 0.3; touch "$S/restarted"
       ( sleep 0.8; sh "$S/steam.sh" ) </dev/null >/dev/null 2>&1 &
       rm -f "$S/procs/$$"; exit 0
     fi
@@ -384,7 +400,7 @@ final class SteamEnv: @unchecked Sendable {
       while [ $n -lt 100 ] && [ "$(grep -l steam.exe "$S"/procs/* | wc -l)" -lt 2 ]; do sleep 0.05; n=$((n+1)); done
       touch "$S/restarted"
     fi
-    rm -f "$S/procs/$$"
+    rm -f "$S/procs/$$" "$dirty"   # a clean end; a kill or a crash leaves it
     exit 0
     """
 

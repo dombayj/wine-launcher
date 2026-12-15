@@ -32,6 +32,11 @@ public struct SteamTimings: Sendable {
     public var commandTimeout: Duration = .seconds(120)
     /// How often a running Steam's window helper is looked at, to notice an update that undid the fix.
     public var fixCheckInterval: Duration = .seconds(30)
+    /// The same, much more often during the first minutes after a start (one `lstat` each time), when an
+    /// update of Steam is most likely.
+    public var fixCheckEarlyInterval: Duration = .seconds(2)
+    /// How long after a start `fixCheckEarlyInterval` is used.
+    public var fixCheckEarlyPeriod: Duration = .seconds(5 * 60)
     /// How long close and force quit wait for a Steam that this app has just started to show up.
     public var startVisibleWait: Duration = .seconds(30)
     /// The least time a `tasklist` reading gets, also near the end of a close, because Wine needs a few
@@ -496,7 +501,9 @@ public final class SteamStore: @unchecked Sendable {
     /// confirmation (a start that was on its way) is stopped by another round; there are at most three,
     /// all within `stopWait`.
     @discardableResult
-    private func stopAndConfirm(_ bottle: Bottle) async throws -> WineStopResult {
+    private func stopAndConfirm(_ bottle: Bottle, ordinary: Bool = false) async throws -> WineStopResult {
+        // Before the stop, so that a session that ends because of it can never look clean.
+        if !ordinary { liveSession()?.unclean.set() }
         let clock = SuspendingClock()
         let deadline = clock.now + timings.stopWait
         func left() -> Duration { max(.milliseconds(100), clock.now.duration(to: deadline)) }
@@ -542,9 +549,10 @@ public final class SteamStore: @unchecked Sendable {
             defer { logs.finish() }
             let session = liveSession()
             // With no session, the drives of whatever runs are watched by a session made for it.
-            return try await closeSequence(bottle, logs: logs, timeout: timeout, mayForce: false,
-                                           probeBusy: session == nil, problems: problems, pending: session,
-                                           protectDrives: true)
+            let result = try await closeSequence(bottle, logs: logs, timeout: timeout, mayForce: false,
+                                                 probeBusy: session == nil, problems: problems, pending: session,
+                                                 protectDrives: true)
+            return result
         }
     }
 
@@ -558,6 +566,7 @@ public final class SteamStore: @unchecked Sendable {
         return try await gate.runExclusive { [self] in
             guard let bottle = try existingBottle() else { return .nothingWasRunning }
             let session = liveSession()
+            session?.unclean.set()
             _ = try? await waitForPendingStart(session, bottle: bottle, within: timings.startVisibleWait, problems: problems)
             let result = try await stopAndConfirm(bottle)
             // A Steam that was being started has ended with the rest, or it starts only now: stop that too.
@@ -684,6 +693,11 @@ public final class SteamStore: @unchecked Sendable {
                 sawSteam = true
                 if left() <= .zero { return try await giveUp(bottle, mayForce: mayForce) }
                 if requested.map({ $0.duration(to: clock.now) >= timings.shutdownRepeat }) ?? true {
+                    if requested != nil {
+                        // A repeat: `-shutdown` starts a whole Steam if Steam has just gone, so look again first.
+                        guard let fresh = try await read() else { return try await giveUp(bottle, mayForce: mayForce) }
+                        if !fresh.contains("steam.exe") { continue }
+                    }
                     try await requestShutdown(bottle, logs: logs, limit: limit(), problems: problems)
                     requested = clock.now
                 }
@@ -705,7 +719,8 @@ public final class SteamStore: @unchecked Sendable {
                 if rest.contains("steam.exe") { continue }   // it came back
                 let matters = Set(rest.filter { !Self.wineBackground.contains($0) && !Self.steamHelpers.contains($0) })
                 if !matters.isEmpty && !mayForce { return .programsStillRunning(matters.sorted()) }
-                try await stopAndConfirm(bottle)
+                // Only Wine's own background programs left: nothing of Steam is cut short.
+                try await stopAndConfirm(bottle, ordinary: rest.allSatisfy { Self.wineBackground.contains($0) })
                 return .closed(remainingProgramsStopped: true)
             case .finished(let status): throw WineError.wineserverFailed("it exited with status \(status).")
             case .endedBySignal(let signal): throw WineError.wineserverFailed("it was ended by signal \(signal).")
@@ -728,6 +743,9 @@ public final class SteamStore: @unchecked Sendable {
         let closeIfRunning: Bool
         let sessionLive: Bool
         let problems: DriveProblems
+        /// True during the repair after an unclean end: the reports say so, and programs of the user that
+        /// run in the bottle (a game) do not make closing Steam a failure; they are never stopped.
+        var repairing = false
     }
 
     /// Makes sure that Steam's web helper is replaced by ours. Needs Steam not to run: if it does, it
@@ -755,7 +773,7 @@ public final class SteamStore: @unchecked Sendable {
                 startedFirstTime = true
                 try await firstStart(bottle, fix: fix, logs: logs, report: report, context: context)
             case .install(_, _, let repair):
-                report(repair ? .repairing : .applyingFixes)
+                report(repair || context.repairing ? .repairing : .applyingFixes)
                 try await makeSureSteamIsClosed(bottle, logs: logs, context: context)
                 try fix.perform(try fix.plan())   // no wait between the two
             }
@@ -783,7 +801,8 @@ public final class SteamStore: @unchecked Sendable {
     /// that the screen can ask. A `close` or `forceQuit` then ends them in the usual way.
     private func firstStart(_ bottle: Bottle, fix: SteamWebHelperFix, logs: OperationLogs,
                             report: SteamProgressHandler, context: FixContext) async throws {
-        report(.updating)
+        let idle: SteamProgress = context.repairing ? .repairing : .updating
+        report(idle)
         let problems = context.problems
         let clock = SuspendingClock()
         let weStarted = !(try await steamIsRunning(bottle, problems: problems, probeBusy: true))
@@ -815,7 +834,9 @@ public final class SteamStore: @unchecked Sendable {
                 let download = updateLog.download()
                 if download != shown {
                     shown = download
-                    report(download.map { .downloadingUpdate(doneKB: $0.doneKB, totalKB: $0.totalKB) } ?? .updating)
+                    // Steam's own figures moving is progress, though no file changes yet.
+                    if download != nil { changedAt = clock.now }
+                    report(download.map { .downloadingUpdate(doneKB: $0.doneKB, totalKB: $0.totalKB) } ?? idle)
                 }
                 let signature = fix.updateSignature()
                 if signature != last { last = signature; changedAt = clock.now }
@@ -835,7 +856,8 @@ public final class SteamStore: @unchecked Sendable {
                                                  mayForce: context.mayForce, probeBusy: endedByItself,
                                                  problems: problems, pending: nil)
             switch result {
-            case .stillRunning, .programsStillRunning: throw SteamError.steamWouldNotClose
+            case .stillRunning: throw SteamError.steamWouldNotClose
+            case .programsStillRunning: if !context.repairing { throw SteamError.steamWouldNotClose }
             default: break
             }
             // Wine's server has confirmed that the bottle is finished. The launcher process should be gone;
@@ -891,6 +913,38 @@ public final class SteamStore: @unchecked Sendable {
         }.value
     }
 
+    /// After an unclean end of Steam (the note is there) and with no Steam running: puts Steam's own original
+    /// back as `steamwebhelper.exe`, so that Steam's checksum check passes, starts Steam once and closes it
+    /// politely (as in the first start), puts the fix back through the normal plan and clears the note.
+    /// Nothing is stopped; a game that runs in the bottle is left alone. A stop at any step leaves the note
+    /// and a good original under one of the names, and the next open repairs again.
+    private func repairAfterUncleanEnd(_ bottle: Bottle, logs: OperationLogs, report: SteamProgressHandler,
+                                       context plain: FixContext) async throws {
+        var context = plain
+        context.repairing = true
+        report(.repairing)
+        let fix = try fix(for: bottle)
+        var startSteam = true
+        for _ in 0..<6 {
+            try Task.checkCancellation()
+            let plan = try fix.plan()
+            switch plan {
+            case .restoreBackup:
+                try fix.perform(plan)
+                continue
+            case .needsFirstStart(let remove):
+                if remove.isEmpty { startSteam = false } else { try fix.perform(plan); continue }
+            case .upToDate, .leaveToSteam, .install:
+                try fix.putOriginalBack()
+            }
+            break
+        }
+        // With no original at all, `ensureFix` starts Steam to download it, which is the repair.
+        if startSteam { try await firstStart(bottle, fix: fix, logs: logs, report: report, context: context) }
+        try await ensureFix(bottle, logs: logs, report: report, context: context)
+        try SteamUncleanNote.remove(bottle)
+    }
+
     // MARK: - Open
 
     /// Opens Windows Steam and returns a session that lasts until all of the bottle's Wine programs
@@ -928,21 +982,30 @@ public final class SteamStore: @unchecked Sendable {
 
         if let live = liveSession() {
             if !(try await steamIsRunning(bottle, problems: problems, probeBusy: false)) {
-                try await ensureFix(bottle, logs: logs, report: report,
-                                    context: FixContext(mayForce: false, closeIfRunning: false, sessionLive: true,
-                                                        problems: problems))
+                let context = FixContext(mayForce: false, closeIfRunning: false, sessionLive: true, problems: problems)
+                if SteamUncleanNote.exists(bottle), live.unclean.isSet {
+                    // The session knows that its Steam did not end cleanly (a force quit, a failure).
+                    try await repairAfterUncleanEnd(bottle, logs: logs, report: report, context: context)
+                    live.unclean.clear()
+                } else {
+                    try await ensureFix(bottle, logs: logs, report: report, context: context)
+                }
             }
-            if startSteamAgain(in: live, problems: problems) { return live }
+            if try startSteamAgain(in: live, problems: problems) { return live }
             // The session was just ending: a new one is made below.
         }
         try Task.checkCancellation()
         if try await steamIsRunning(bottle, problems: problems, probeBusy: true) {
             let taken = try startSession(bottle, takeOver: true, problems: problems, watch: nil)
-            _ = startSteamAgain(in: taken, problems: problems)
+            _ = try startSteamAgain(in: taken, problems: problems)
             return taken
         }
         let context = FixContext(mayForce: false, closeIfRunning: false, sessionLive: false, problems: problems)
-        try await ensureFix(bottle, logs: logs, report: report, context: context)
+        if SteamUncleanNote.exists(bottle) {
+            try await repairAfterUncleanEnd(bottle, logs: logs, report: report, context: context)
+        } else {
+            try await ensureFix(bottle, logs: logs, report: report, context: context)
+        }
         try Task.checkCancellation()
         let fix = try fix(for: bottle)
         return try startSession(bottle, takeOver: false, problems: problems,
@@ -952,8 +1015,12 @@ public final class SteamStore: @unchecked Sendable {
     /// Starts `steam.exe` once more in a live session. A running Steam passes this on to its window
     /// and the new process ends. False if the session is already ending. A failure is kept for the
     /// session's result.
-    private func startSteamAgain(in session: SteamSession, problems: DriveProblems) -> Bool {
+    private func startSteamAgain(in session: SteamSession, problems: DriveProblems) throws -> Bool {
         guard let launched = session.beginRelaunch() else { return false }
+        do { try SteamUncleanNote.write(session.bottle) } catch {   // before every start
+            session.endRelaunch(launched)
+            throw error
+        }
         let runner = self.runner, bottle = session.bottle, log = session.log
         Task {
             defer { session.endRelaunch(launched) }
@@ -979,6 +1046,9 @@ public final class SteamStore: @unchecked Sendable {
                               watch: FixWatch?) throws -> SteamSession {
         let log = try runner.newLog()
         let session = SteamSession(bottle: bottle, log: log, takeOver: takeOver)
+        // The note is written, and made durable, before Steam starts, in the same step that makes this the
+        // current session. Steam is not started if it cannot be written.
+        try gate.begin(session) { try SteamUncleanNote.write(bottle) }
         let runner = self.runner, timings = self.timings
         let task = Task.detached { () -> SteamSessionResult in
             let clock = SuspendingClock()
@@ -990,8 +1060,10 @@ public final class SteamStore: @unchecked Sendable {
             if let watch, let outdated = watch.outdated {
                 noticeTask = Task {
                     var stamp = watch.stamp
+                    let early = clock.now + timings.fixCheckEarlyPeriod
                     while !Task.isCancelled {
-                        try? await Self.pause(timings.fixCheckInterval)
+                        // Often at first (one `lstat` each time), when an update is most likely.
+                        try? await Self.pause(clock.now < early ? timings.fixCheckEarlyInterval : timings.fixCheckInterval)
                         if Task.isCancelled { return }
                         let now = watch.fix.targetStamp()
                         guard now != stamp else { continue }
@@ -1014,6 +1086,7 @@ public final class SteamStore: @unchecked Sendable {
                 } catch {
                     problem = error.localizedDescription
                 }
+                if problem != nil || exitStatus != 0 { session.unclean.set() }
                 runTime = started.duration(to: clock.now)
                 session.firstRunEnded.set()
             }
@@ -1029,6 +1102,7 @@ public final class SteamStore: @unchecked Sendable {
                     let names = try? await Self.readProcesses(runner: runner, bottle: bottle,
                                                               limit: timings.commandTimeout, problems: problems)
                     quick = !(names?.contains("steam.exe") ?? false)
+                    if quick { session.unclean.set() }
                     watcher.cancel()
                     _ = await watcher.value
                 }
@@ -1084,6 +1158,12 @@ public final class SteamStore: @unchecked Sendable {
                 }
             }
             noticeTask?.cancel()
+            // The note goes only if Steam and every program ended by themselves in a normal way: never after a
+            // takeover, a stop or force quit, a failure; and never from a session that a newer one replaced.
+            if !takeOver, !quick, exitStatus == 0, problem == nil, session.problems.value == nil,
+               !session.unclean.isSet, !session.endRequested.isSet {
+                self.gate.whileCurrent(session) { try? SteamUncleanNote.remove(bottle) }
+            }
             if let watch, !takeOver, !quick, exitStatus == 0, problem == nil, !session.endRequested.isSet {
                 // Steam ran with the fix in place and closed by itself: the previous original can go.
                 try? watch.fix.confirmWorks()
@@ -1097,7 +1177,6 @@ public final class SteamStore: @unchecked Sendable {
                 problem: problem ?? session.problems.value, logFile: log.url)
         }
         session.attach(task)
-        gate.session = session
         return session
     }
 }

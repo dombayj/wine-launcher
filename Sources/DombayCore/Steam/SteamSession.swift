@@ -32,6 +32,11 @@ public final class SteamSession: @unchecked Sendable {
     /// Set by `forceQuit` once it has confirmed that the bottle's programs are gone. A session that cannot
     /// get an answer from Wine ends then, instead of trying for ever.
     let endRequested = Flag()
+    /// Set as soon as there is any doubt that Steam and the bottle's programs end by themselves in a normal
+    /// way: a takeover (Steam was started by something that may be gone), a stop or force quit, a first
+    /// `steam.exe` that failed. Set before the stop is issued, so a session that ends because of it
+    /// can never look clean. Then the session leaves the note for an unclean end.
+    let unclean = Flag()
     let takeOver: Bool
     let problems = FirstValue<String>()
     private let lock = NSLock()
@@ -44,7 +49,7 @@ public final class SteamSession: @unchecked Sendable {
         self.bottle = bottle
         self.log = log
         self.takeOver = takeOver
-        if takeOver { firstRunLaunched.set(); firstRunEnded.set() }
+        if takeOver { firstRunLaunched.set(); firstRunEnded.set(); unclean.set() }
     }
 
     public var isFinished: Bool { lock.withLock { done } }

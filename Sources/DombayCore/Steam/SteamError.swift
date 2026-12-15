@@ -44,6 +44,7 @@ public enum SteamError: Error, Equatable, CustomStringConvertible, LocalizedErro
     case steamWouldNotClose
     case setupFailedAndCleanupFailed(original: String, cleanup: String)
     case programsLeftRunning(original: String)
+    case cannotRemember(String)
 
     public var description: String {
         switch self {
@@ -101,6 +102,8 @@ public enum SteamError: Error, Equatable, CustomStringConvertible, LocalizedErro
             return "\(original) The unfinished bottle could not be cleaned up either: \(cleanup)"
         case .programsLeftRunning(let original):
             return "\(original) Programs in Steam's bottle are still running and were left alone. Close them, or use Force Quit."
+        case .cannotRemember(let reason):
+            return "Dombay could not write its note that Steam is running (\(reason)), so Steam was not started."
         }
     }
 

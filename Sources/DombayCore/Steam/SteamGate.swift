@@ -53,6 +53,20 @@ final class SteamGate: @unchecked Sendable {
     }
     private var _session: SteamSession?
 
+    /// Writes the note for an unclean end and makes `session` the current one, in one step, so that the
+    /// end of an older session can never remove the note of a newer one.
+    func begin(_ session: SteamSession, writeNote: () throws -> Void) throws {
+        try lock.withLock {
+            try writeNote()
+            _session = session
+        }
+    }
+
+    /// Runs `action` only if `session` is still the current one, under the same lock as `begin`.
+    func whileCurrent(_ session: SteamSession, _ action: () -> Void) {
+        lock.withLock { if _session === session { action() } }
+    }
+
     /// Waits for the turn. `first` runs under the lock, in the same step that takes the turn or the
     /// place in the queue, so nothing can get in between.
     private func acquire(first: () -> Void = {}) async {

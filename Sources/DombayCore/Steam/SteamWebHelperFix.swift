@@ -3,7 +3,8 @@ import Foundation
 
 /// The file steps of the black-window fix. Public only so that tests can stop after one.
 public enum SteamFixStep: Equatable, Sendable {
-    case leftoverRemoved, helperWritten, backupMade, originalKept, helperPlaced, backupRemoved, backupRestored
+    case leftoverRemoved, helperWritten, backupMade, originalKept, helperPlaced, backupRemoved, backupRestored,
+         originalPutBack
 }
 
 /// An earlier version of our helper that has no marker text in it: its first `length` bytes have this SHA-256.
@@ -204,6 +205,25 @@ struct SteamWebHelperFix {
         if targetOurs { ours.append(Self.targetName) }
         if realOurs { ours.append(Self.realName) }
         return .needsFirstStart(remove: ours)
+    }
+
+    /// For the repair after Steam did not end cleanly: real Steam then checks checksums at its next start and
+    /// replaces a `steamwebhelper.exe` that is not its own. This puts Steam's own original (kept as
+    /// `steamwebhelper_real.exe`) in place of our helper, with one atomic rename, so that the check passes.
+    /// The original is under one of the names before and after, and the normal plan puts the fix back
+    /// (a `steamwebhelper.exe` that is a good program of Steam's is "a new original that must be kept").
+    /// Does nothing, and says false, if there is no good original to put back or if Steam's own file is
+    /// already in place. Callers must make sure Steam is not running.
+    @discardableResult
+    func putOriginalBack() throws -> Bool {
+        guard case .directory = try SteamPaths.kind(bottle, SteamPaths.webHelperFolder) else { return false }
+        guard let real = try bytes(Self.realName), !Self.isOurs(real, known: known),
+              Self.isValidProgram(real), real.count >= helper.count else { return false }
+        if let target = try bytes(Self.targetName), !Self.isOurs(target, known: known),
+           Self.isValidProgram(target), target.count >= helper.count { return false }
+        try rename(Self.realName, Self.targetName)
+        try afterStep?(.originalPutBack)
+        return true
     }
 
     /// Steam has run successfully with the files as they are: the previous original, kept as a backup
