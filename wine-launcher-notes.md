@@ -198,10 +198,8 @@ no restarts); the freeze itself could not be reproduced there.
 
 Next:
 
-1. WAITING: the user will test 0.1.1 when they are back. It is committed and built
-   (`build/Dombay.zip`) but NOT pushed or published; that needs the user's OK. The install command
-   gives 0.1 until then.
-2. After publishing, try it on the M3. If it fails, get the newest file from Dombay's Logs folder.
+1. Done: published as part of 0.1.2, with the user's OK (2026-12-16).
+2. Try 0.1.2 on the M3. If it fails, get the newest file from Dombay's Logs folder.
 3. Undecided: delete an unfinished setup for good instead of moving it to the Trash.
 4. Later: a license, the Rosetta timeline, a fix that changes no Steam file, "Remove Steam".
 
@@ -235,8 +233,10 @@ Real `wine tasklist /fo csv /nh` prints `"start.exe","32","Console","1","0 K"`, 
 
 ## DirectX 11 for Pummel Party (2026-12-16)
 
-On branch `pummel-party-directx11`, not published. Reviewed twice; 395 tests pass; checked with real Wine
-and Steam, including a bottle set up by 0.1.1. Still to do: the user plays Pummel Party from Dombay itself.
+Part of version 0.1.2, with the 0.1.1 fix for Steam freezing during setup; 0.1.1 itself was never published.
+Reviewed; 405 tests pass; checked with real Wine and Steam, including a bottle without the fix. The user
+played Pummel Party from Dombay on the M2: good enough for now, improvements come later. Not tested: online
+play, and the friend's M3.
 
 - Cause: Wine 11.0's own Direct3D 11 stops at feature level 9_3 here, so Unity games end with
   "InitializeEngineGraphics failed".
@@ -255,9 +255,7 @@ and Steam, including a bottle set up by 0.1.1. Still to do: the user plays Pumme
   warn of bans. The many swap chain rebuilds in the log happen while the game is in the background and are
   harmless.
 
-Before publishing: raise the version (still 0.1.1); fix cancelled downloads leaving
-`CFNetworkDownload_*.tmp` in the Mac's temporary folder (the Wine download in 0.1 too); fix the log saying
-"Wine could not be downloaded" when DXVK's site returns an error.
+Downloads are now written straight into Dombay's own work folder, so a cancelled one leaves nothing behind.
 
 Seen, not new: closing Steam about 8 seconds after a new bottle's first open can take 21 seconds and
 force the remaining programs to stop.

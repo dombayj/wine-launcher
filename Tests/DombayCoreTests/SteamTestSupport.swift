@@ -150,7 +150,7 @@ final class SteamEnv: @unchecked Sendable {
                downloader: SteamDownloader? = nil,
                known: [SteamKnownHelper] = [],
                hook: (@Sendable (SteamFixStep) throws -> Void)? = nil) -> SteamStore {
-        SteamStore(runner: box.runner(inUseCheck: .seconds(8)), bottles: bottles, helper: helperURL,
+        SteamStore(runner: box.runner(inUseCheck: .seconds(30)), bottles: bottles, helper: helperURL,
                    downloader: downloader ?? Self.goodDownload, installerArguments: arguments,
                    timings: timings ?? self.timings, userName: "tester", knownHelpers: known, fixStepHook: hook)
     }

@@ -42,6 +42,8 @@ final class DXEnv: @unchecked Sendable {
 
     var bottle: Bottle?
     let downloadLimit: Duration
+    /// If set, the step downloads from here with the real downloader (a server on this Mac).
+    var realServer: URL?
 
     /// `corruptFile`: the pinned checksum of that file is wrong, as if the archive held another file.
     init(corruptFile: Int? = nil, downloadLimit: Duration = .seconds(20)) throws {
@@ -178,12 +180,19 @@ final class DXEnv: @unchecked Sendable {
             }
             progress(1)
         }
+        if let url = realServer {
+            let local = DirectX11Release(url: url, size: release.size, sha256: release.sha256, folder: release.folder, files: release.files)
+            return DirectX11Setup(release: local, cacheFolder: cache, games: games, downloader: { url, file, progress in
+                downloads.add()
+                try await WineInstaller.fetch(url, to: file, progress: progress, requireHTTPS: false)
+            }, downloadLimit: downloadLimit)
+        }
         return DirectX11Setup(release: release, cacheFolder: cache, games: games, downloader: downloader,
                               downloadLimit: downloadLimit)
     }
 
     func store(timings: SteamTimings? = nil, games: [String] = DirectX11Setup.games) -> SteamStore {
-        SteamStore(runner: env.box.runner(inUseCheck: .seconds(8)), bottles: env.bottles, helper: env.helperURL,
+        SteamStore(runner: env.box.runner(inUseCheck: .seconds(30)), bottles: env.bottles, helper: env.helperURL,
                    downloader: SteamEnv.goodDownload, timings: timings ?? env.timings, userName: "tester",
                    knownHelpers: [], directX11: setup(games: games))
     }
@@ -604,6 +613,33 @@ final class DXEnv: @unchecked Sendable {
         dx.source.mode = .good
         try await dx.openAndClose(store)
         #expect(dx.allInstalled(b))
+    }
+
+    @Test func aNotFoundAnswerIsLoggedWithTheInnerReasonOnly() async throws {
+        let dx = try DXEnv()
+        let b = try dx.steamBottle()
+        let server = try LocalServer(size: 10, status: 404)
+        defer { server.stop() }
+        dx.realServer = server.url
+        try await dx.openAndClose(dx.store())
+        let text = dx.log()
+        #expect(text.contains("Reason: DXVK could not be downloaded: the server answered with status 404."))
+        #expect(!text.contains("Wine could not") && !text.contains("NSURLErrorDomain") && !text.lowercased().contains("internet"))
+        #expect(dx.dll(b, "system32", "d3d11.dll") == nil && dx.workFolders.isEmpty)
+    }
+
+    @Test func anOversizedRealDownloadIsStoppedPromptly() async throws {
+        let dx = try DXEnv()
+        let b = try dx.steamBottle()
+        let server = try LocalServer(size: 500_000_000, chunk: 50_000, pause: 0.02)
+        defer { server.stop() }
+        dx.realServer = server.url
+        let started = ContinuousClock.now
+        try await dx.openAndClose(dx.store())
+        #expect(ContinuousClock.now - started < .seconds(15))   // far less than the 20-second limit plus Steam's start
+        #expect(dx.dll(b, "system32", "d3d11.dll") == nil && dx.regAdds().isEmpty)
+        #expect(dx.workFolders.isEmpty && !dx.env.box.exists(dx.cache.appendingPathComponent("dxvk-test.tar.gz")))
+        #expect(dx.log().contains("the downloaded files were not the expected ones."))
     }
 
     @Test func theNoteAlsoGoesIntoTheLogOfTheNewSession() async throws {

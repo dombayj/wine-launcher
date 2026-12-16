@@ -288,12 +288,13 @@ public struct DirectX11Setup: Sendable {
         do {
             try await withTaskCancellationHandler { try await download.value } onCancel: { download.cancel() }
         } catch let error as WineInstallError {
+            if case .downloadFailed(let why) = error { throw DirectX11Error.downloadFailed(why) }
             throw DirectX11Error.downloadFailed(error.localizedDescription)
         } catch {
             try Task.checkCancellation()
             if timedOut.isSet { throw DirectX11Error.downloadTimedOut }
             if tooBig.isSet { throw DirectX11Error.wrongFile }
-            throw DirectX11Error.downloadFailed(error.localizedDescription)
+            throw DirectX11Error.downloadFailed(Self.plainReason(error))
         }
         if timedOut.isSet { throw DirectX11Error.downloadTimedOut }
         try Task.checkCancellation()
@@ -305,6 +306,19 @@ public struct DirectX11Setup: Sendable {
             throw DirectX11Error.cannotWrite(error.localizedDescription)
         }
         return kept
+    }
+
+    /// A network error in plain words. Only a Mac that is offline is said to have no connection; when just
+    /// this site does not answer, it says so.
+    static func plainReason(_ error: Error) -> String {
+        if let url = error as? URLError {
+            switch url.code {
+            case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .timedOut, .networkConnectionLost:
+                return "the download site did not answer."
+            default: break
+            }
+        }
+        return WineInstaller.plain(error)
     }
 
     private final class TaskBox: @unchecked Sendable {

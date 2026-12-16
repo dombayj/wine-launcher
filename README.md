@@ -4,8 +4,8 @@ Dombay lets you play Windows games from Steam on a Mac. It installs Windows Stea
 with Wine, a free program that runs Windows programs on other systems. You use Steam as usual: sign in,
 download a game, press Play.
 
-This is an early version. Steam is the only store, and only The Binding of Isaac: Repentance has been
-tried so far.
+This is an early version. Steam is the only store, and only The Binding of Isaac: Repentance and Pummel
+Party have been tried so far.
 
 ## What you need
 
@@ -61,7 +61,10 @@ After that, clicking Steam just opens it. Games are downloaded and started insid
 ## Limits you should know about
 
 - Steam is the only store for now.
-- Only The Binding of Isaac: Repentance has been tried. Other games may or may not work.
+- Only The Binding of Isaac: Repentance and Pummel Party have been tried, on one Mac. Other games may or
+  may not work. Other games that need DirectX 11 will probably not start yet.
+- Pummel Party is slow at full resolution. Choose about 1710x1068 or 1280x832 in its video settings. Short
+  freezes are normal the first time something new appears. Playing online has not been tested.
 - Games with anti-cheat usually do not work, and may be risky for your account. Avoid them.
 - Wine is not a sandbox. A Windows program can reach your Mac's files. Only run games you trust.
 

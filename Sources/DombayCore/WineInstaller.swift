@@ -190,9 +190,14 @@ public struct WineInstaller: Sendable {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         var hash = SHA256()
-        while let part = try handle.read(upToCount: 4 * 1024 * 1024), !part.isEmpty {
-            try Task.checkCancellation()
-            hash.update(data: part)
+        var more = true
+        while more {
+            // Each piece is freed at once, so a big file never piles up in memory.
+            try autoreleasepool {
+                guard let part = try handle.read(upToCount: 4 * 1024 * 1024), !part.isEmpty else { more = false; return }
+                try Task.checkCancellation()
+                hash.update(data: part)
+            }
         }
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
@@ -250,39 +255,125 @@ public struct WineInstaller: Sendable {
         guard !requireHTTPS || url.scheme?.lowercased() == "https" else {
             throw WineInstallError.downloadFailed("the connection would not be secure.")
         }
-        let follower = Follower(progress, requireHTTPS: requireHTTPS)
+        let sink = Sink(file: file, progress: progress, requireHTTPS: requireHTTPS)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 60
-        let session = URLSession(configuration: configuration)
+        let session = URLSession(configuration: configuration, delegate: sink, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let (temporary, response) = try await session.download(from: url, delegate: follower)
-        defer { try? FileManager.default.removeItem(at: temporary) }
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw WineInstallError.downloadFailed("the server answered with status \((response as? HTTPURLResponse)?.statusCode ?? 0).")
-        }
-        guard !requireHTTPS || http.url?.scheme?.lowercased() == "https" else {
-            throw WineInstallError.downloadFailed("the connection was not secure.")
-        }
-        try FileManager.default.moveItem(at: temporary, to: file)
+        let task = session.dataTask(with: url)
+        try await withTaskCancellationHandler { try await sink.run(task) } onCancel: { sink.cancel(task) }
     }
 
-    /// Follows the bytes of a download, and refuses to be sent from a secure address to an insecure one.
-    private final class Follower: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    /// Tests only: called inside `fetch` just before it starts waiting, to widen a race.
+    nonisolated(unsafe) static var raceHook: (@Sendable () -> Void)?
+
+    /// A redirect is followed only to an https address (unless tests talk to a server on this Mac).
+    static func redirectAllowed(to url: URL?, requireHTTPS: Bool) -> Bool {
+        !requireHTTPS || url?.scheme?.lowercased() == "https"
+    }
+
+    /// Receives a download piece by piece and writes it straight into the destination file, so that nothing
+    /// is kept in memory and no copy is left in the Mac's temporary folder. The file is created only for a
+    /// good answer and removed again on any failure. It is closed on every path.
+    private final class Sink: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let file: URL
         private let progress: @Sendable (Int64) -> Void
         private let requireHTTPS: Bool
-        private var observation: NSKeyValueObservation?
-        init(_ progress: @escaping @Sendable (Int64) -> Void, requireHTTPS: Bool) {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Void, Error>?
+        private var handle: FileHandle?
+        private var failure: Error?
+        private var cancelledByCaller = false
+        private var created = false
+        private var received: Int64 = 0
+        private var expected: Int64 = -1
+
+        init(file: URL, progress: @escaping @Sendable (Int64) -> Void, requireHTTPS: Bool) {
+            self.file = file
             self.progress = progress
             self.requireHTTPS = requireHTTPS
         }
 
-        func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
-            observation = task.observe(\.countOfBytesReceived) { [progress] task, _ in progress(task.countOfBytesReceived) }
+        func run(_ task: URLSessionTask) async throws {
+            try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void, Error>) in
+                WineInstaller.raceHook?()   // tests only: widens the gap before the continuation is stored
+                // Stored and the flag read in one step, so a cancel is seen by exactly one of the two sides.
+                let cancelled = lock.withLock { () -> Bool in continuation = next; return cancelledByCaller }
+                task.resume()
+                if cancelled { task.cancel() }
+            }
+        }
+
+        /// Cancels the task only once `run` is waiting for it; before that, `run` cancels it itself. A task that
+        /// ended with nobody waiting would leave the caller waiting for ever.
+        func cancel(_ task: URLSessionTask) {
+            let waiting = lock.withLock { () -> Bool in cancelledByCaller = true; return continuation != nil }
+            if waiting { task.cancel() }
+        }
+
+        private func fail(_ error: Error, _ task: URLSessionTask) {
+            lock.withLock { if failure == nil { failure = error } }
+            task.cancel()
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-            completionHandler(!requireHTTPS || request.url?.scheme?.lowercased() == "https" ? request : nil)
+            completionHandler(WineInstaller.redirectAllowed(to: request.url, requireHTTPS: requireHTTPS) ? request : nil)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                fail(WineInstallError.downloadFailed(
+                    "the server answered with status \((response as? HTTPURLResponse)?.statusCode ?? 0)."), dataTask)
+                return completionHandler(.cancel)
+            }
+            guard !requireHTTPS || http.url?.scheme?.lowercased() == "https" else {
+                fail(WineInstallError.downloadFailed("the connection was not secure."), dataTask)
+                return completionHandler(.cancel)
+            }
+            let fd = Darwin.open(file.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o644)
+            guard fd >= 0 else {
+                fail(WineInstallError.downloadFailed("the file could not be written: \(String(cString: strerror(errno)))."), dataTask)
+                return completionHandler(.cancel)
+            }
+            lock.withLock {
+                handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                created = true
+                expected = response.expectedContentLength
+            }
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            do {
+                guard let handle = lock.withLock({ handle }) else { return }
+                try handle.write(contentsOf: data)   // a full disk is a failure, never a short file
+            } catch {
+                return fail(WineInstallError.downloadFailed("the file could not be written: \(error.localizedDescription)"), dataTask)
+            }
+            let total = lock.withLock { () -> Int64 in received += Int64(data.count); return received }
+            progress(total)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            let (next, handle, recorded, cancelled, got, wanted, made) = lock.withLock {
+                let state = (continuation, self.handle, failure, cancelledByCaller, received, expected, created)
+                continuation = nil
+                self.handle = nil
+                return state
+            }
+            var result: Error? = recorded
+            if result == nil, cancelled { result = CancellationError() }
+            if result == nil, let error { result = error }
+            if result == nil, wanted >= 0, got != wanted {
+                result = WineInstallError.downloadFailed("the download ended too early.")
+            }
+            if let handle {
+                do { try handle.close() } catch { if result == nil { result = error } }
+            }
+            if result != nil, made { try? FileManager.default.removeItem(at: file) }   // only a file this call made
+            if let result { next?.resume(throwing: result) } else { next?.resume() }
         }
     }
 }

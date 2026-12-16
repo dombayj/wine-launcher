@@ -6,6 +6,31 @@ import Testing
 struct ClosingTests {
     private final class Count { var value = 0 }
 
+    /// Holds a piece of work until the test lets it go.
+    private final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isOpen = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        func open() {
+            let list = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+                isOpen = true
+                defer { waiting = [] }
+                return waiting
+            }
+            list.forEach { $0.resume() }
+        }
+        func wait() async {
+            await withCheckedContinuation { next in
+                let now = lock.withLock { () -> Bool in
+                    if isOpen { return true }
+                    waiting.append(next)
+                    return false
+                }
+                if now { next.resume() }
+            }
+        }
+    }
+
     private func home(_ store: FakeStore) -> (HomeModel, StoreModel) {
         let model = makeModel(store)
         return (HomeModel(stores: [model], logs: LogModel(folder: URL(fileURLWithPath: "/nonexistent"))), model)
@@ -96,16 +121,18 @@ struct ClosingTests {
 
     @Test func quittingWhileOpeningClosesWhatStillOpened() async {
         let store = FakeStore(isSetUp: true)
+        let gate = Gate()
         store.openWork = { _ in
-            await Task.detached { try? await Task.sleep(for: .milliseconds(100)) }.value   // cannot be cancelled
+            await Task.detached { await gate.wait() }.value   // cannot be cancelled; ends when the test says so
             return FakeSession()
         }
         let (home, model) = home(store), done = Count()
         model.activate()
         #expect(await eventually { store.calls == ["open"] })
         home.closeForQuitting { done.value += 1 }
-        try? await Task.sleep(for: .milliseconds(20))
-        #expect(store.calls == ["open"])
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(store.calls == ["open"] && done.value == 0)   // still opening: nothing closed yet
+        gate.open()
         #expect(await eventually { done.value == 1 })
         #expect(store.calls == ["open", "close"])
     }
