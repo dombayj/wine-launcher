@@ -53,7 +53,8 @@ that are in it.
   licence for you.
 - It downloads Windows Steam (about 340 MB). Steam's own installer opens: click through it and keep its
   folder as it is.
-- It applies the fixes that Steam needs on a Mac, then opens Steam. Sign in with your own account.
+- It applies the fixes that Steam needs on a Mac, downloads DXVK (3 MB) for DirectX 11 in Pummel Party,
+  then opens Steam. Sign in with your own account.
 
 After that, clicking Steam just opens it. Games are downloaded and started inside Steam's own window.
 
@@ -94,4 +95,6 @@ Without the helper the app opens, but Steam cannot be set up.
 
 - [Wine](https://www.winehq.org) is free software under the LGPL. Its source code is at winehq.org.
   Dombay downloads the Wine build made by Gcenx from github.com/Gcenx/macOS_Wine_builds.
+- [DXVK](https://github.com/doitsujin/dxvk), under the zlib licence, gives Pummel Party DirectX 11. Dombay
+  downloads the Mac version made by Gcenx from github.com/Gcenx/DXVK-macOS.
 - Dombay is not connected with Valve, Steam or CodeWeavers. Steam is a trademark of Valve.

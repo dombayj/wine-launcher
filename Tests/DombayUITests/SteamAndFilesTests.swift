@@ -97,6 +97,8 @@ struct SteamGameStoreTests {
 
     @Test func repairingIsNamed() {
         #expect(SteamGameStore.stage(for: .repairing).title == "Repairing Steam…")
+        #expect(SteamGameStore.stage(for: .settingUpDirectX11).title == "Setting up DirectX 11…")
+        #expect(SteamGameStore.stage(for: .settingUpDirectX11).progress == nil)
         let download = SteamGameStore.stage(for: .downloadingUpdate(doneKB: 168_000, totalKB: 336_000))
         #expect(download.progress == StoreProgress(fraction: 0.5, text: "Downloading: 50% (168 of 336 MB)"))
         #expect(download.title == SteamGameStore.stage(for: .updating).title)
@@ -109,6 +111,7 @@ struct AppFoldersTests {
         let folders = try AppFolders(environment: [:])
         #expect(folders.bottles == BottleManager.productionBottlesFolder)
         #expect(folders.logs == WineRunner.productionLogsFolder)
+        #expect(folders.downloads.path.hasSuffix("/Library/Application Support/Dombay/Downloads"))
         #expect(folders.wine == .production)
     }
 
@@ -116,6 +119,7 @@ struct AppFoldersTests {
         let folders = try AppFolders(environment: [AppFolders.variable: "/tmp/dev"])
         #expect(folders.bottles.path == "/tmp/dev/Bottles")
         #expect(folders.logs.path == "/tmp/dev/Logs")
+        #expect(folders.downloads.path == "/tmp/dev/Downloads")
         #expect(folders.wine.appURL.path == "/tmp/dev/Wine/Wine Stable.app")
     }
 

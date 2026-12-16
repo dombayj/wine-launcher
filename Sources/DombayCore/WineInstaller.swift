@@ -197,10 +197,12 @@ public struct WineInstaller: Sendable {
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func unpack(_ archive: URL, into folder: URL, tool: URL) async throws {
+    /// `members`: only these paths are taken from the archive (all if empty).
+    static func unpack(_ archive: URL, into folder: URL, tool: URL, flags: String = "-xJf",
+                       members: [String] = []) async throws {
         let process = Process()
         process.executableURL = tool
-        process.arguments = ["-xJf", archive.path, "-C", folder.path]
+        process.arguments = [flags, archive.path, "-C", folder.path] + members
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

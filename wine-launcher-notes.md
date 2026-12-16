@@ -232,3 +232,32 @@ not leave unfinished is never replaced.
 
 Real `wine tasklist /fo csv /nh` prints `"start.exe","32","Console","1","0 K"`, and its own
 `tasklist.exe` line is always there.
+
+## DirectX 11 for Pummel Party (2026-12-16)
+
+On branch `pummel-party-directx11`, not published. Reviewed twice; 395 tests pass; checked with real Wine
+and Steam, including a bottle set up by 0.1.1. Still to do: the user plays Pummel Party from Dombay itself.
+
+- Cause: Wine 11.0's own Direct3D 11 stops at feature level 9_3 here, so Unity games end with
+  "InitializeEngineGraphics failed".
+- DXMT 0.80 and 0.81 do not work with Gcenx's Wine 11.0_1 or 11.23: they need parts of `winemac.so` that
+  these builds hide. They would need our own patched Wine. Plan B.
+- Fix: DXVK-macOS 1.10.3 (`d3d11.dll`, `d3d10core.dll`; Wine's `dxgi.dll` stays), native for
+  `PummelParty.exe` only and `builtin` for everything else. The real game runs with it in a copy of the
+  Steam bottle, `~/wine-lab/bottles/pummel-test` (open it with `~/wine-lab/pummel-test.sh`; it holds a saved
+  Steam sign-in). Dombay does this each time it opens Steam, not during setup. The download stops after
+  20 seconds and a failure never stops Steam. More games: one line in `DirectX11Setup.games`.
+- Known limit: this DXVK silently ignores geometry shaders. 32-bit DirectX 11 was unreliable in tests.
+- Speed: about 10 fps at 2940x1912 on the M2, much faster at 1710x1068 or 1280x832. `RetinaMode` applies to
+  the whole bottle; Wine does not read it per program.
+- Short freezes: probably new shaders being prepared, about 0.25 s each in a test, the first time only.
+  DXVK's async option removed them in the test. Decided by the user: async stays off, because DXVK's makers
+  warn of bans. The many swap chain rebuilds in the log happen while the game is in the background and are
+  harmless.
+
+Before publishing: raise the version (still 0.1.1); fix cancelled downloads leaving
+`CFNetworkDownload_*.tmp` in the Mac's temporary folder (the Wine download in 0.1 too); fix the log saying
+"Wine could not be downloaded" when DXVK's site returns an error.
+
+Seen, not new: closing Steam about 8 seconds after a new bottle's first open can take 21 seconds and
+force the remaining programs to stop.

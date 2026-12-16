@@ -17,7 +17,8 @@ public struct SteamGameStore: GameStore {
         install = folders.wine
         self.wineInstaller = wineInstaller
         steam = SteamStore(runner: WineRunner(install: folders.wine, logsFolder: folders.logs),
-                           bottles: BottleManager(bottlesFolder: folders.bottles), helper: helper)
+                           bottles: BottleManager(bottlesFolder: folders.bottles), helper: helper,
+                           directX11: .production(downloadsFolder: folders.downloads))
     }
 
     public func isSetUp() throws -> Bool {
@@ -94,6 +95,8 @@ public struct SteamGameStore: GameStore {
             return StoreStage("Steam is updating itself…", detail: updateDetail,
                               progress: StoreProgress(fraction: fraction,
                                                       text: "Downloading: \(Int(fraction * 100))% (\(done / 1000) of \(total / 1000) MB)"))
+        case .settingUpDirectX11:
+            return StoreStage("Setting up DirectX 11…")
         case .repairing:
             return StoreStage("Repairing Steam…", detail: "A Steam update removed one of Dombay's fixes. It is being put back.")
         }

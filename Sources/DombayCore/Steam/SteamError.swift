@@ -12,6 +12,8 @@ public enum SteamProgress: Equatable, Sendable {
     case downloadingUpdate(doneKB: Int64, totalKB: Int64)
     /// A Steam update replaced the black-window fix; it is being put back.
     case repairing
+    /// Direct3D 11 for Pummel Party is being put in the bottle (only when there is something to do).
+    case settingUpDirectX11
 }
 
 /// Things that can go wrong with Windows Steam. `description` is a plain

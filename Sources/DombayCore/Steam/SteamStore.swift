@@ -55,6 +55,9 @@ public struct SteamTimings: Sendable {
     /// The same, when there is a sign of a crash (`virtual_setup_exception` in Wine's log, or an update
     /// that ended with "Update complete" and no new start).
     public var stuckAfterCrash: Duration = .seconds(20)
+    /// After Dombay's own Direct3D 11 registry values were written: how long `wineserver -w` may take. Running
+    /// out of time is no failure there, because Wine saves the registry by itself.
+    public var registrySaveWait: Duration = .seconds(5)
     /// How often a stuck or early-ended first Steam is started again before the error is given.
     public var stuckRestarts: Int = 3
 
@@ -136,6 +139,8 @@ public final class SteamStore: @unchecked Sendable {
     let userName: String
     let knownHelpers: [SteamKnownHelper]
     let fixStepHook: (@Sendable (SteamFixStep) throws -> Void)?
+    /// Direct3D 11 for the games that need it; nil switches it off (tests that do not look at it).
+    let directX11: DirectX11Setup?
     private let gate: SteamGate
 
     /// - Parameters:
@@ -145,12 +150,14 @@ public final class SteamStore: @unchecked Sendable {
     ///   - installerArguments: Added after the installer's path; a tester can pass `/S`.
     ///   - knownHelpers: Older helpers without the marker that are still recognised as ours.
     ///   - fixStepHook: Tests only: called after each file step of the black-window fix.
+    ///   - directX11: Direct3D 11 for Pummel Party, set up before every start of Steam. Nil: not done.
     public init(runner: WineRunner, bottles: BottleManager, helper: URL,
                 downloader: @escaping SteamDownloader = SteamStore.urlSessionDownloader,
                 installerArguments: [String] = [], timings: SteamTimings = SteamTimings(),
                 userName: String = NSUserName(),
                 knownHelpers: [SteamKnownHelper] = SteamStore.defaultKnownHelpers,
-                fixStepHook: (@Sendable (SteamFixStep) throws -> Void)? = nil) {
+                fixStepHook: (@Sendable (SteamFixStep) throws -> Void)? = nil,
+                directX11: DirectX11Setup? = nil) {
         self.runner = runner
         self.bottles = bottles
         self.helper = helper
@@ -160,6 +167,7 @@ public final class SteamStore: @unchecked Sendable {
         self.userName = userName
         self.knownHelpers = knownHelpers
         self.fixStepHook = fixStepHook
+        self.directX11 = directX11
         self.gate = SteamGate.gate(for: bottles)
     }
 
@@ -356,8 +364,10 @@ public final class SteamStore: @unchecked Sendable {
     }
 
     /// Writes the settings and waits for Wine to finish, so that they are saved to the bottle's files.
-    private func applyRegistry(in bottle: Bottle, log: WineLog, problems: DriveProblems) async throws {
-        for setting in Self.registrySettings + Self.gameFixes.map(\.setting) {
+    func applyRegistry(in bottle: Bottle, log: WineLog, problems: DriveProblems,
+                       settings: [RegistrySetting] = SteamStore.registrySettings + SteamStore.gameFixes.map(\.setting),
+                       waitForWine: Bool = true, saveWait: Duration? = nil) async throws {
+        for setting in settings {
             let result = try await runner.run(
                 ["reg", "add", setting.key, "/v", setting.name, "/t", setting.type, "/d", setting.data, "/f"],
                 in: bottle, timeout: timings.commandTimeout, log: log, onDriveLinkProblem: problems.handler)
@@ -366,9 +376,10 @@ public final class SteamStore: @unchecked Sendable {
                 throw SteamError.registryFailed(key: setting.key, logFile: log.url)
             }
         }
-        switch try await runner.waitForExit(of: bottle, timeout: timings.stopWait) {
+        guard waitForWine else { return }
+        switch try await runner.waitForExit(of: bottle, timeout: saveWait ?? timings.stopWait) {
         case .finished(exitStatus: 0): break
-        case .timedOut: throw WineError.waitTimedOut
+        case .timedOut: if saveWait == nil { throw WineError.waitTimedOut }   // else Wine saves it by itself
         case .finished(let status): throw WineError.wineserverFailed("it exited with status \(status).")
         case .endedBySignal(let signal): throw WineError.wineserverFailed("it was ended by signal \(signal).")
         }
@@ -663,7 +674,7 @@ public final class SteamStore: @unchecked Sendable {
         }
     }
 
-    private static func isSecurityProblem(_ error: WineError) -> Bool {
+    static func isSecurityProblem(_ error: WineError) -> Bool {
         switch error {
         case .cannotSecure, .unsafeLink, .driveCDoesNotPointHome: return true
         default: return false
@@ -1032,6 +1043,14 @@ public final class SteamStore: @unchecked Sendable {
         _ = try fix(for: bottle)   // a helper that is missing is told before anything starts
         let logs = OperationLogs(runner)
         defer { logs.finish() }
+        // Direct3D 11 is looked at once per open, even if the live session ends and the normal path follows.
+        var directX11Done = false
+        var directX11Note: String?
+        func directX11(_ context: FixContext) async throws {
+            guard !directX11Done else { return }
+            directX11Done = true
+            directX11Note = try await ensureDirectX11(bottle, logs: logs, report: report, context: context)
+        }
 
         if let live = liveSession() {
             if !(try await steamIsRunning(bottle, problems: problems, probeBusy: false)) {
@@ -1043,8 +1062,12 @@ public final class SteamStore: @unchecked Sendable {
                 } else {
                     try await ensureFix(bottle, logs: logs, report: report, context: context)
                 }
+                try await directX11(context)
             }
-            if try startSteamAgain(in: live, problems: problems) { return live }
+            if try startSteamAgain(in: live, problems: problems) {
+                if let note = directX11Note { SteamStore.append(note, to: live.log) }
+                return live
+            }
             // The session was just ending: a new one is made below.
         }
         try Task.checkCancellation()
@@ -1059,10 +1082,14 @@ public final class SteamStore: @unchecked Sendable {
         } else {
             try await ensureFix(bottle, logs: logs, report: report, context: context)
         }
+        try await directX11(context)
         try Task.checkCancellation()
         let fix = try fix(for: bottle)
-        return try startSession(bottle, takeOver: false, problems: problems,
-                                watch: FixWatch(fix: fix, stamp: fix.targetStamp(), outdated: outdated))
+        let session = try startSession(bottle, takeOver: false, problems: problems,
+                                        watch: FixWatch(fix: fix, stamp: fix.targetStamp(), outdated: outdated))
+        // So that "Show log" shows it: the note is also the first line of this session's log.
+        if let note = directX11Note { SteamStore.append(note, to: session.log) }
+        return session
     }
 
     /// Starts `steam.exe` once more in a live session. A running Steam passes this on to its window
